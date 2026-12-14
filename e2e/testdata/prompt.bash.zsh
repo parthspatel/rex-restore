@@ -251,6 +251,7 @@ type $'(true)\r'; collect 0.5
 run ' cat -u'; a=$REPLY; finish
 [[ -z $a ]]; check record-stale $(( $? == 0 )) "after a line that runs nothing in this shell, a line kept out of the history is not taken for it ($a)"
 run 'cat>/dev/null'; a=$REPLY; finish
+run 'cat>/dev/null'; a=$REPLY; finish
 [[ $a == 'cat>/dev/null' ]]; check record-spacing $(( $? == 0 )) "a line is recorded whatever its spacing ($a)"
 type $'e() { cat; }\r'; collect 0.3
 run 'e'; a=$REPLY; finish
@@ -307,7 +308,11 @@ check preexec $(( b == 0 )) "with bash-preexec loaded the hook is one of its fun
 start 0 "" "HISTCONTROL=ignoreboth" "source $work/bp.bash"; await 'P> '; collect 0.5
 run 'cat'; a=$REPLY; finish
 run ' cat -u'; b=$REPLY; finish
-run 'cat'; c=$REPLY; finish; stop
+run 'cat'; c=$REPLY; finish
+# From the last review: bash spells a command its own way ("cat > /dev/null"),
+# and a repeated line with a redirection was taken for a stale one.
+run 'cat >/dev/null'; finish; run 'cat >/dev/null'; d=$REPLY; finish; stop
+[[ $d == 'cat >/dev/null' ]]; check preexec-repeat-redirect $(( $? == 0 )) "a repeated line with a redirection is recorded through bash-preexec ($d)"
 [[ $a == cat && -z $b && $c == cat ]]; check preexec-stale $(( $? == 0 )) "through bash-preexec a line kept out of the history is not recorded as the line before it ($a/$b/$c)"
 
 # PROMPT_COMMAND as an array (bash 5.1 and later).

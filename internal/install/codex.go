@@ -108,8 +108,13 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 		if plain(command(e)) {
 			same = command(e) == CodexCommand(bin)
 			e.(map[string]any)["hooks"].([]any)[0].(map[string]any)["command"] = CodexCommand(bin)
-		} else {
+		} else if strings.Contains(command(e), bin) {
 			same = true
+		} else {
+			// The user has written more into the command, and it names
+			// another program than this one. It is theirs to change.
+			fmt.Fprintf(out, "the SessionStart hook in %s was edited by hand and does not run %s; it was not changed. Its command should be:\n  %s\n", path, bin, CodexCommand(bin))
+			return nil
 		}
 		kept = append(kept, e)
 	}
@@ -132,7 +137,14 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 	if lost {
 		// Settings of the user's go with the entry. Keep the file as it
 		// was, so they are not gone for good.
+		// Under a name that is free: an earlier copy is not replaced.
 		before := path + ".rexkeep-removed"
+		for n := 2; n < 100; n++ {
+			if _, err := os.Lstat(before); errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			before = fmt.Sprintf("%s.rexkeep-removed.%d", path, n)
+		}
 		if err := writeKeepingMode(before, orig, 0o600); err != nil {
 			return err
 		}
@@ -187,7 +199,12 @@ func plain(cmd string) bool {
 	if !strings.ContainsAny(prog, " \t") {
 		return true
 	}
-	return len(prog) > 1 && prog[0] == '\'' && strings.IndexByte(prog[1:], '\'') == len(prog)-2
+	// One word in single quotes, as shQuote writes it: a quote inside is
+	// written '\''.
+	if len(prog) < 2 || prog[0] != '\'' || prog[len(prog)-1] != '\'' {
+		return false
+	}
+	return !strings.Contains(strings.ReplaceAll(prog[1:len(prog)-1], `'\''`, ""), "'")
 }
 
 // decode reads a hooks file, which has to be one JSON object. Numbers are

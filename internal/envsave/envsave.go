@@ -145,7 +145,7 @@ func Allowed(name string, user []string) bool {
 // than MaxValue, and not an address with a password in it.
 func ValidValue(v string) bool {
 	// With a scheme in front, the pattern for that form has decided.
-	return validText(v) && (strings.Contains(v, "://") || !bareUserinfo.MatchString(v))
+	return validText(v) && (scheme.MatchString(v) || !bareUserinfo.MatchString(v))
 }
 
 // ValidFor is ValidValue for the variable name. The built-in variables hold
@@ -181,6 +181,9 @@ func validText(v string) bool {
 // port and an @ further on, which costs a variable that is not saved and is
 // said so.
 var userinfo = regexp.MustCompile(`://[^/@\s]+@|://[^/@\s]*:[^@\s]*@`)
+
+// scheme is the beginning of an address that has one.
+var scheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
 // bareUserinfo is user:password@host without a scheme in front.
 var bareUserinfo = regexp.MustCompile(`^(//)?[^/@\s:]*:[^@\s]+@`)

@@ -262,17 +262,10 @@ func parts(cmdline string) []string {
 	var b strings.Builder
 	quote := rune(0)
 	escaped := false
-	glued := false // inside what is left of a word after a substitution
+	// For each open bracket, whether it began a substitution: "$(" or "${".
+	var subst []bool
 	line := []rune(cmdline)
 	for i, c := range line {
-		if glued {
-			// "$(pwd):/code" and "${DIR}/open": the rest of the word is
-			// part of an argument, not the start of a command.
-			if !strings.ContainsRune(" \t\n\r;|&", c) {
-				continue
-			}
-			glued = false
-		}
 		switch {
 		case escaped:
 			escaped = false
@@ -284,13 +277,23 @@ func parts(cmdline string) []string {
 			}
 		case c == '\'' || c == '"':
 			quote = c
+		case c == '(' || c == '{':
+			subst = append(subst, i > 0 && line[i-1] == '$')
+			c = '\n'
 		case c == ')' || c == '}':
-			if i+1 < len(line) && !strings.ContainsRune(" \t\n\r;|&(){}", line[i+1]) {
-				glued = true
-				continue
+			was := len(subst) > 0 && subst[len(subst)-1]
+			if len(subst) > 0 {
+				subst = subst[:len(subst)-1]
 			}
 			c = '\n'
-		case strings.ContainsRune(";|&({\n", c):
+			if was && i+1 < len(line) && !strings.ContainsRune(" \t\n\r;|&)}", line[i+1]) {
+				// "$(pwd):/code" and "${DIR}/open": what follows is the
+				// rest of an argument, not the start of a command. It is
+				// left with the words before it; quotes, separators and
+				// further substitutions in it count as anywhere else.
+				c = ' '
+			}
+		case strings.ContainsRune(";|&\n", c):
 			c = '\n'
 		}
 		b.WriteRune(c)
@@ -461,14 +464,13 @@ func byUser(command string, user []Rule) (class Class, matched bool) {
 		if n < 0 {
 			continue
 		}
-		if i < len(views)-1 && n == 1 && len(w) > 0 && strictness[c] < strictness[Default] {
-			if _, isWrapper := wrappers[v[0]]; isWrapper {
-				// A rule that names a wrapper and nothing after it says
-				// nothing about the program: "auto sudo" does not make
-				// every command under sudo run by itself. It holds for
-				// the wrapper alone ("caffeinate -dims").
-				continue
-			}
+		if i < len(views)-1 && len(w) > 0 && n <= len(v)-len(w) && strictness[c] < strictness[Default] {
+			// The rule's words end before the program: it names wrappers
+			// and their options only, and says nothing about the program.
+			// "auto sudo" or "auto caffeinate -dims" does not make every
+			// command behind them run by itself; such a rule holds for
+			// the wrapper alone.
+			continue
 		}
 		if !matched || strictness[c] > strictness[class] {
 			class, matched = c, true
@@ -512,23 +514,19 @@ func rawWords(command string) []string {
 // scriptShells run the word after -c as a command line.
 var scriptShells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true, "su": true}
 
-// substitutions rewrites the command substitutions of a word so that parts
-// splits them off: "$(" and an opening backtick start a command, and a
-// closing backtick ends one the way ")" does.
+// substitutions rewrites the backticks of a word as "$(" and ")", which
+// parts splits off as commands.
 func substitutions(w string) string {
 	var b strings.Builder
 	open := false
 	for i := 0; i < len(w); i++ {
 		switch {
 		case w[i] == '`' && !open:
-			b.WriteByte(';')
+			b.WriteString("$(")
 			open = true
 		case w[i] == '`':
 			b.WriteByte(')')
 			open = false
-		case w[i] == '$' && i+1 < len(w) && w[i+1] == '(':
-			b.WriteByte(';')
-			i++
 		default:
 			b.WriteByte(w[i])
 		}
@@ -552,11 +550,12 @@ func scripts(part string) []string {
 		switch {
 		case shell && strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "c"):
 			// -c, or letters with it: -lc, -ce. The script is the next
-			// word that is not an option.
+			// word that is neither an option nor the value of one
+			// ("bash -ceo pipefail '...'"). Which that is depends on the
+			// options, so every word after is looked at.
 			for _, next := range f[i+1:] {
 				if !strings.HasPrefix(next, "-") {
 					out = append(out, next)
-					break
 				}
 			}
 		case env && (w == "-S" || w == "--split-string") && i+1 < len(f):

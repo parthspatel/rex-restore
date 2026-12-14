@@ -633,6 +633,9 @@ func TestBareAddresses(t *testing.T) {
 		"a:b:c":             true,
 		"/k/a@x:/k/b":       true,
 		"system:admin@prod": false, // could be either; refused where it may be an address
+		// From the last review: an address further on is not a scheme in front.
+		"admin:hunter2@db.internal:5432/app?sslrootcert=file:///etc/ca.pem": false,
+		"deploy:s3cr3t@10.0.0.5,http://fallback":                            false,
 	} {
 		if got := ValidValue(v); got != want {
 			t.Errorf("ValidValue(%q) = %v", v, got)

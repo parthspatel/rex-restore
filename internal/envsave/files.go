@@ -100,6 +100,9 @@ func save(blockDir, live string, environ, user []string, base bool, seq string) 
 			old, oldOdd := map[string]string{}, map[string]string{}
 			if b, err := os.ReadFile(filepath.Join(blockDir, "restored", "env_base")); err == nil {
 				old, oldOdd = Decode(b), oddMarks(b)
+				for n, v := range refused(b) {
+					oldOdd[n] = mark(n, v) // written as a value under earlier rules
+				}
 			}
 			for _, n := range strings.Fields(string(data)) {
 				delete(baseline, n)
@@ -173,7 +176,11 @@ func save(blockDir, live string, environ, user []string, base bool, seq string) 
 	// the baseline says: after a restart direnv's value would show.
 	over := map[string]bool{}
 	for n := range p.over {
-		if unknown[n] || !Allowed(n, user) {
+		if !Allowed(n, user) {
+			continue
+		}
+		if unknown[n] {
+			lost[n] = true // not one to save, and direnv's would show instead
 			continue
 		}
 		changed[n] = cur[n] // empty for a variable the pane unset

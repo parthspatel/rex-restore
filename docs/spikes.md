@@ -267,3 +267,26 @@ with tests. The ones that changed behaviour:
   `print -s` gives the new entry the number of the line being edited. The hook moves the
   editor on (`HISTNO++`). Seen in the pty driver once a case pressed Up before any Enter.
 
+A last pass over those fixes (32 findings: 1 high, 9 medium, 22 low) was limited to what loses
+state, runs or records the wrong command, breaks a prompt or stalls the daemon. The high and
+the mediums are fixed, with the low ones that were a line or two. Left as they are, known:
+
+- The note of a server's end is one file for the state directory. Two Rex servers that share
+  it can read each other's note (the guard compares times, not which server it was).
+- A note dated after the next server's start is not used, so a command can be held (never
+  run) after a restart faster than the daemon notices. It costs one Enter.
+- A refused connection is taken for a server that is gone; a live server with a full accept
+  queue refuses too.
+- `none` rules are not looked for behind `su --command`, `fish --command`, or `-S` inside a
+  bundle of `env` options; and a word `eval` or `-S` that is an argument of some other
+  program is read as if it were the shell's.
+- bash: direnv's hook, when rexkeep runs it early, runs inside a function with local
+  variables named `pair`, `name`, `under`, `asked`; an `.envrc` that exports one of those
+  names loses it. A Python environment activated over direnv's is not put back after it.
+- bash: `cmd |& other` and a line with a comment, repeated with `HISTCONTROL=ignoredups`,
+  are not recognised as the line that runs, and are not recorded.
+- A startup-file value that already showed over direnv's when the shell started is saved as
+  the pane's own.
+- The Codex hook file is rewritten without a backup when it already held rexkeep's entry
+  and no backup existed.
+

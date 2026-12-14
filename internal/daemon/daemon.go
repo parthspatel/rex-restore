@@ -126,6 +126,11 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	// to belong: at a path the environment names, or one this daemon has
 	// talked over.
 	socketSeen := false
+	// canTell: there is a socket whose absence means something.
+	canTell := func() bool {
+		path, named := cli.SocketPath()
+		return path != "" && (named || socketSeen)
+	}
 	gone := func() bool {
 		path, named := cli.SocketPath()
 		if path == "" {
@@ -167,6 +172,7 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 		}
 	}
 	socketWait := 5 * time.Second // until the next try of a socket that could not be used
+	soon := 0                     // short pauses taken in a row while a run's fate was open
 	for ctx.Err() == nil {
 		// One connection per server run, for its events and its captures.
 		// Without a socket to use, every question starts a rex process.
@@ -180,7 +186,9 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 		if err != nil || who.InstanceID == "" {
 			// No answer is not an end: a server that hangs, or a daemon
 			// that is being stopped, gives none either.
-			if ctx.Err() == nil && gone() {
+			// Where no socket can be asked, the command's failing to
+			// reach the server is all there is to go by, as before.
+			if ctx.Err() == nil && (gone() || !canTell()) {
 				note()
 			}
 			if !waiting {
@@ -209,6 +217,8 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 		if kind == transport.Socket {
 			socketSeen = true
 			socketWait = 5 * time.Second
+		} else if why != nil {
+			socketSeen = true // there, though it could not be used
 		}
 		if why != nil {
 			// The socket is there and could not be used. Whatever was in
@@ -232,16 +242,19 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 		// A stream that ends at once while the server still answers would
 		// otherwise make this loop spin, starting processes each time round.
 		if d.now().Sub(began) < 5*time.Second {
-			if lost.InstanceID != "" {
+			if lost.InstanceID != "" && soon < 2 {
 				// What became of the run is not known yet, and the panes
 				// of a next run consult the note of its end: ask soon.
+				// Twice only: a stream that keeps ending at once on a
+				// server that answers gets the full pause.
+				soon++
 				sleep(ctx, min(pause, 2*time.Second))
 			} else {
 				sleep(ctx, pause)
 			}
 			pause = min(2*pause, 30*time.Second)
 		} else {
-			pause = cfg.Retry
+			pause, soon = cfg.Retry, 0
 		}
 	}
 	return nil

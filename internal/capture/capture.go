@@ -221,8 +221,14 @@ func (b *blob) from(from int) (string, error) {
 			n++
 		}
 		from += max(1, 3*(n-3))
-		data, eof, err = b.part(from, probeBytes)
-		probed = true
+		// A reply that was U+FFFD from end to end says the run goes on:
+		// the next one is asked for in full, to pass as much again.
+		limit := probeBytes
+		if n > 3 && n*len(stray) == len(data) {
+			limit = replyBytes
+		}
+		data, eof, err = b.part(from, limit)
+		probed = limit != replyBytes
 	}
 	if err == nil && probed {
 		data, eof, err = b.part(from, replyBytes)

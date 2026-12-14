@@ -287,6 +287,11 @@ func TestWrapperRulesDoNotMaskTheProgram(t *testing.T) {
 		{"auto caffeinate", "caffeinate -i make watch", Prefill},
 		{"auto caffeinate make watch", "caffeinate -i make watch", Auto},
 		{"auto sudo", "sudo kubectl delete pod x", Prefill},
+		{"auto caffeinate -dims", "caffeinate -dims kubectl delete pod x", Prefill},
+		{"auto caffeinate -dims", "caffeinate -dims", Auto},
+		{"auto sudo -E", "sudo -E kubectl delete pod x", Prefill},
+		{"auto time sudo", "time sudo kubectl delete pod x", Prefill},
+		{"auto timeout 5", "timeout 5 make install", Prefill},
 		{"auto sudo kubefwd", "sudo -E kubefwd svc", Auto},
 		// Nor does a wrapper rule make a line less careful than the
 		// program's own rule.
@@ -356,7 +361,20 @@ func TestNeverInsideScripts(t *testing.T) {
 		"docker run -v `pwd`:/code img":    Prefill,
 		`tail -f ${LOGDIR}/open`:           Prefill,
 		`sort -S 10M big.txt`:              Prefill,
-		`echo $(git push):x`:               None,
+		// From the last review: quotes and further substitutions in the
+		// rest of such a word, and a ")" that closes no substitution.
+		`cd ${HOME}"/My Projects/app" && git push && npm run dev`: None,
+		`echo $(date)'s log' ; git push; tail -f x`:               None,
+		`cp ${SRC}"/my file" /tmp && rm -rf build && npm run dev`: None,
+		`echo ${A}"b c" && claude "fix it" && sleep 5`:            Resume,
+		`echo $(a)$(git push); sleep 5`:                           None,
+		`tail -f ${D}$(rm -f x)`:                                  None,
+		"echo ${D}`git push`; sleep 100":                          None,
+		`case $x in a)rm -rf foo;; esac; sleep 100`:               None,
+		`echo "$(a)$(git push)"`:                                  None,
+		`bash -ceo pipefail 'git push'`:                           None,
+		`bash -c -o pipefail 'git push'`:                          None,
+		`echo $(git push):x`:                                      None,
 	} {
 		if got := Classify(cmd, nil); got != want {
 			t.Errorf("Classify(%q) = %s, want %s", cmd, got, want)

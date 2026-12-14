@@ -217,9 +217,12 @@ _rexkeep_is_running() {
   full=$REPLY
   _rexkeep_squeeze "$BASH_COMMAND"
   [ -n "$REPLY" ] || return 1
+  # bash prints the command with its own spacing ("ls 2> /dev/null" for
+  # "ls 2>/dev/null"): the two are compared without any.
+  full=${full//[[:space:]]/} REPLY=${REPLY//[[:space:]]/}
   case $full in
-    "$REPLY"|"$REPLY"[\;\&\|]*|"$REPLY "[\;\&\|]*) return 0 ;;
-    '! '*|'{ '*|'('*|'[[ '*|'time '*|'if '*|'while '*|'until '*|'for '*|'case '*|'select '*|'function '*|'coproc '*)
+    "$REPLY"|"$REPLY"[\;\&\|\#]*) return 0 ;;
+    '!'*|'{'*|'('*|'[['*|'time'*|'if'*|'while'*|'until'*|'for'*|'case'*|'select'*|'function'*|'coproc'*)
       case $full in *"$REPLY"*) return 0 ;; esac ;;
   esac
   return 1
@@ -573,6 +576,7 @@ _rexkeep_precmd() {
     # direnv has set its own. Its hook may stand after this function in the
     # prompt's commands: it is run here first, and finds nothing more to do
     # when its turn comes.
+    _rexkeep_over=${_rexkeep_over-}
     if [ -n "${_rexkeep_over# }" ] && declare -F _direnv_hook >/dev/null 2>&1; then
       _direnv_hook
     fi
@@ -633,6 +637,7 @@ EOT
   if [ -n "$_rexkeep_cmd" ]; then
     if [ -z "$_rexkeep_can_fill" ]; then
       builtin history -s -- "$_rexkeep_cmd"
+      _rexkeep_hist # the entry just added is not a line the user ran
       _rexkeep_say "was running: $_rexkeep_cmd (the Up arrow brings it back)"
       [ -z "$_rexkeep_note" ] || _rexkeep_say "$_rexkeep_note"
       _rexkeep_cmd='' _rexkeep_note=''
@@ -658,6 +663,7 @@ EOT
         [ -n "$_rexkeep_again" ] || command rm -f -- "$_rexkeep_dir/pending" 2>/dev/null
       else
         builtin history -s -- "$_rexkeep_cmd"
+        _rexkeep_hist # the entry just added is not a line the user ran
         _rexkeep_say "was running: $_rexkeep_cmd (the Up arrow brings it back)"
       fi
       _rexkeep_cmd='' _rexkeep_note='' _rexkeep_asked=''
