@@ -1,2 +1,19 @@
+# build output
 /bin/
 /result
+/result-*
+*.test
+*.out
+
+# nix / direnv
+.direnv/
+.devenv/
+
+# editors and macOS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# local scratch
+/tmp/
