@@ -104,3 +104,42 @@ launchd agent, policy file) but never activated.
 Not yet verified: bash replay after the rewrite; activating the Home Manager module;
 the order of rc output and Rex's resume job in a pane where Rex resumes an
 agent; the 20-pane case; anything on the live server; Linux.
+
+
+## v0.2: agents (2026-12-13)
+
+Checked on a throwaway server with a stand-in for Codex (a native program named `codex` that
+runs `rexkeep report --agent codex` as a child, the way a SessionStart hook would be run):
+
+- Rex held one record: `command ["codex","resume","<id>"]`, `rule "codex"`, `trusted true`,
+  `owner {name "codex", pid …}`, with the pane's directory.
+- After `kill -9` and a restart, Rex ran `codex resume <id>` in the pane, the stand-in
+  reported again, and rexkeep offered nothing (no countdown, nothing at the prompt after the
+  program ended).
+- A program named `opencode` that reports nothing was not resumed by Rex; rexkeep put
+  `opencode --continue` at the prompt with a note and did not run it.
+
+Both are in the end-to-end suite (`TestReporterMakesRexResumeAnAgent`,
+`TestAgentRexDoesNotResume`). The report format is tested against the four examples of the
+protocol specification, revision 0.6.
+
+### Not checked: the real agents
+
+No test starts Claude Code or Codex. To check them (about an hour, never on the live server's
+panes that matter; the first two steps need a throwaway server started with
+`rex --autostart=false -S unix:///tmp/<dir>/s.sock server run`):
+
+1. **Claude Code.** In a pane of the throwaway server, with `rex` on `PATH`
+   (`/bin/sh -c 'command -v rex'`), start `claude`. Run
+   `rex -S … block call -b <block> program_resume_records '{}'`: expect one record, chosen
+   and trusted. `kill -9` the server, start it again, and check that Claude Code comes back
+   in that pane with the earlier scrollback above it. A prompt to the model is not needed.
+2. **Codex.** Add the entry `rexkeep install --codex-hook` would add (it prints it when
+   `~/.codex/hooks.json` is a symbolic link) to a copy of the hooks file, start `codex`, and
+   run the same `program_resume_records` call. Two things are unknown and decide whether this
+   works: whether Codex passes `OSC7577_TOKEN` on to its hooks, and whether the hook has a
+   terminal to write to (`rexkeep report` tries the terminal of the `codex` process first,
+   then `/dev/tty`). `rexkeep report` prints nothing on success; run it by hand inside the
+   hook's environment to see an error.
+3. **Live server, reading only.** In a pane where an agent was started after `PATH` was
+   fixed: `rexkeep doctor` lists the pane's resume records and Rex's verdict.

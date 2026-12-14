@@ -62,7 +62,7 @@ When the server stops under a running command, rexkeep looks the command up in a
 | --- | --- | --- |
 | `prefill` | The command is at the prompt, not run | Everything not listed below |
 | `reattach` | Attached again if the command named a session and it still exists, otherwise prefilled | `tmux`, `zellij` |
-| `resume` | Left to Rex's Program Resume | `claude`, `codex`, `opencode`, `pi`, `gemini`, `copilot`, `crush`, `vibe` |
+| `resume` | Left to Rex's Program Resume. If Rex does not bring the program back, `claude --continue`, `codex resume --last` or `opencode --continue` is put at the prompt, never run | `claude`, `codex`, `opencode`, `pi`, `gemini`, `copilot`, `crush` |
 | `none` | Scrollback only | `zed`, `code`, `cursor`, JetBrains launchers, `open`, `darwin-rebuild`, `home-manager switch`, `nixos-rebuild`, `rm`, `git push` |
 | `auto` | Run again by itself after a 2-second wait that any key stops | `k9s`, `kubefwd`, `stern`, `kubectl port-forward`, `kubectl logs`, `kubectl proxy`; add more with your own rules |
 
@@ -153,16 +153,52 @@ file, which all panes share unless a pane has its own `KUBECONFIG`.
 
 ## Agents
 
-rexkeep does not resume agents. Rex does, through Program Resume, for agents that report their
-session: Claude Code through the hook `rex skill setup` installs, Pi by itself. Rex has a rule
-for Codex, but nothing reports a Codex session yet, so Codex is not resumed. The Claude Code
-hook runs `rex`, so **`rex` must be on `PATH`** inside a pane. A system `zshenv` that sets `PATH`
-outright, as nix-darwin's does, removes the directory Rex added, and the hook then fails
-silently. The rexkeep hook puts `$REX_BIN_DIR` back on `PATH` (set `REXKEEP_NO_PATH=1` to stop
-it), and `rexkeep doctor` reports whether `rex` is found.
+rexkeep does not resume agents itself. Rex does, through Program Resume, for an agent that
+tells it how to come back. rexkeep's part is to make that work, and to offer a way back when
+it does not.
 
-For OpenCode and Neovim, use a reporter such as `opencode-osc7577` or `nvim-osc7577`, and add
-`resume nvim` to your policy so rexkeep does not also prefill it.
+| Agent | Who reports it | What to do |
+| --- | --- | --- |
+| Claude Code | The hook `rex skill setup` installs | Make sure `rex` is on `PATH` (below) |
+| Pi | Pi itself | Nothing |
+| Codex | Nobody: Rex has a rule for Codex, but Codex does not report | `rexkeep install --codex-hook` (below) |
+| OpenCode | Nobody. A public reporter plugin exists for OpenCode 2 | The prefill below, or the plugin |
+| Neovim | Your own configuration | One of Rex's three recipes (below) |
+
+**When Rex does not resume an agent**, rexkeep puts the agent's own way back at the prompt:
+`claude --continue`, `codex resume --last` or `opencode --continue`, with a note. It is never
+run by itself, and flags of the original line are not carried over. When Rex does resume the
+agent, rexkeep sees the program start before the first prompt and offers nothing.
+
+**`rex` must be on `PATH`.** Claude Code's hook runs `rex`. A system `zshenv` that sets `PATH`
+outright, as nix-darwin's does, removes the directory Rex added, and the hook then fails
+silently. The zsh hook puts `$REX_BIN_DIR` back for interactive shells (`REXKEEP_NO_PATH=1`
+stops it), and the Home Manager module adds the same line to `.zshenv`, which also covers
+programs not started from a prompt (`fixPath = false` stops it). An agent that was already
+running keeps the `PATH` it started with: restart it once. `rexkeep doctor` tests this and
+lists the pane's resume records with Rex's verdict on each.
+
+**Codex.** `rexkeep install --codex-hook` adds one `SessionStart` hook to
+`~/.codex/hooks.json`: `rexkeep report --agent codex`. At the start of a session it tells Rex
+that `codex resume <session id>` brings the session back, which Rex's own Codex rule trusts.
+Nothing else in the file is changed, the file as it was is kept as
+`hooks.json.rexkeep-backup`, and `rexkeep uninstall --codex-hook` takes the hook out. If the
+file is a symbolic link (managed by Home Manager, say), it is left alone and the entry to add
+is printed. This has been tested with a stand-in for Codex on a throwaway server, not with
+Codex itself; see `docs/spikes.md` for how to check it with the real program.
+
+**Other programs.** `rexkeep report --owner NAME -- COMMAND…`, run from inside the program
+(a hook, a plugin, a wrapper), records COMMAND as the way to bring NAME back; `--clear` removes
+the record. Rex runs a reported command only if one of its resume rules trusts it: see Rex's
+documentation on resume rules.
+
+**Neovim.** Rex's documentation has three recipes: a reporter plugin, an `autocmd` that runs
+`:mksession` and reports `nvim -S <file>`, and a `detect` rule. Each needs a rule in
+`~/.config/rex/init.lua`, which rexkeep does not edit. Add `resume nvim` to your policy so
+rexkeep does not also put `nvim …` at the prompt.
+
+**Know this about Claude Code:** Rex's rule resumes a session with
+`--dangerously-skip-permissions` if the session was started with it.
 
 While an agent is in the foreground its screen is not saved: a resumed agent redraws its own
 transcript.

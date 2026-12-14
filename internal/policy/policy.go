@@ -50,7 +50,6 @@ resume pi
 resume gemini
 resume copilot
 resume crush
-resume vibe
 
 # Multiplexers keep running without Rex; attach to them again.
 reattach tmux
@@ -282,4 +281,25 @@ func mustParse(s string) []Rule {
 		panic(err)
 	}
 	return rules
+}
+
+// fallbacks are what to offer when Rex was expected to resume an agent and
+// did not: the agent's own way to continue its last conversation in the
+// directory. Each is a fixed command with no flags from the original line.
+var fallbacks = map[string]string{
+	"claude":   "claude --continue",
+	"codex":    "codex resume --last",
+	"opencode": "opencode --continue",
+}
+
+// Fallback returns the command to put at the prompt for a command of class
+// Resume, or "" if there is none for its program. It is only ever put at the
+// prompt: continuing a conversation is the user's call.
+func Fallback(typed, expanded string) string {
+	for _, form := range []string{typed, expanded} {
+		if w := Words(form); len(w) > 0 && fallbacks[w[0]] != "" {
+			return fallbacks[w[0]]
+		}
+	}
+	return ""
 }

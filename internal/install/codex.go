@@ -1,0 +1,134 @@
+package install
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// codexMark is how rexkeep's entry in Codex's hooks file is recognised.
+const codexMark = "report --agent codex"
+
+// CodexHooksPath is Codex's hooks file.
+func CodexHooksPath(home string) string { return filepath.Join(home, ".codex", "hooks.json") }
+
+// CodexCommand is the hook command: it tells Rex, when a Codex session
+// starts, how to bring that session back after a restart.
+func CodexCommand(bin string) string { return shQuote(bin) + " " + codexMark }
+
+// CodexSnippet is the entry to add by hand where the file is managed by
+// something else.
+func CodexSnippet(bin string) string {
+	data, _ := json.MarshalIndent(map[string]any{"hooks": map[string]any{"SessionStart": []any{codexEntry(bin)}}}, "", "  ")
+	return string(data)
+}
+
+func codexEntry(bin string) map[string]any {
+	return map[string]any{"hooks": []any{map[string]any{"type": "command", "command": CodexCommand(bin)}}}
+}
+
+// CodexHook adds rexkeep's SessionStart hook to Codex's hooks file, or with
+// remove set takes it out again. Everything else in the file is kept, though
+// the file is written anew: its keys come out sorted and its layout changes,
+// so the file as it was is kept beside it as hooks.json.rexkeep-backup.
+//
+// A file that is a symbolic link is managed by something else (Home Manager,
+// a dotfiles tool) and is left alone; the entry to add is printed instead.
+func CodexHook(home, bin string, remove bool, out io.Writer) error {
+	path := CodexHooksPath(home)
+	if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		if remove {
+			fmt.Fprintf(out, "%s is a symbolic link and was not changed; remove the entry containing %q where the file is managed.\n", path, codexMark)
+			return nil
+		}
+		fmt.Fprintf(out, "%s is a symbolic link and was not changed. Add this where the file is managed:\n%s\n", path, CodexSnippet(bin))
+		return nil
+	}
+	doc := map[string]any{}
+	orig, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(orig, &doc); err != nil {
+			return fmt.Errorf("%s is not valid JSON and was not changed: %w", path, err)
+		}
+	case errors.Is(err, os.ErrNotExist):
+		if remove {
+			return nil
+		}
+	default:
+		return err
+	}
+	hooks, ok := doc["hooks"].(map[string]any)
+	if !ok {
+		if doc["hooks"] != nil {
+			return fmt.Errorf("%s: \"hooks\" is not an object; the file was not changed", path)
+		}
+		hooks = map[string]any{}
+	}
+	list, ok := hooks["SessionStart"].([]any)
+	if !ok && hooks["SessionStart"] != nil {
+		return fmt.Errorf("%s: \"SessionStart\" is not a list; the file was not changed", path)
+	}
+	var kept []any
+	had := false
+	for _, e := range list {
+		if isOurs(e) {
+			had = true
+			continue
+		}
+		kept = append(kept, e)
+	}
+	switch {
+	case remove && !had:
+		return nil
+	case remove:
+		fmt.Fprintf(out, "removed the hook from %s\n", path)
+	default:
+		kept = append(kept, codexEntry(bin))
+		fmt.Fprintf(out, "added a SessionStart hook to %s (new Codex sessions report themselves to Rex)\n", path)
+	}
+	if kept == nil {
+		kept = []any{}
+	}
+	hooks["SessionStart"] = kept
+	doc["hooks"] = hooks
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	mode := os.FileMode(0o600)
+	if orig != nil {
+		if st, err := os.Stat(path); err == nil {
+			mode = st.Mode().Perm()
+		}
+		if err := writeKeepingMode(path+".rexkeep-backup", orig, mode); err != nil {
+			return err
+		}
+	} else if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return writeKeepingMode(path, append(data, '\n'), mode)
+}
+
+// isOurs reports whether a SessionStart entry holds rexkeep's command and
+// nothing else. An entry the user extended with other commands is theirs.
+func isOurs(entry any) bool {
+	e, ok := entry.(map[string]any)
+	if !ok {
+		return false
+	}
+	cmds, ok := e["hooks"].([]any)
+	if !ok || len(cmds) != 1 {
+		return false
+	}
+	c, ok := cmds[0].(map[string]any)
+	if !ok {
+		return false
+	}
+	cmd, _ := c["command"].(string)
+	return strings.HasSuffix(cmd, " "+codexMark)
+}

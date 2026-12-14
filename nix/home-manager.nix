@@ -79,6 +79,17 @@ in
       '';
     };
 
+    fixPath = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Put Rex's own directory ($REX_BIN_DIR) back on PATH in .zshenv when a
+        system zshenv has removed it. Rex's agent hooks run "rex"; without it
+        on PATH, Claude Code is not resumed. Only takes effect inside a Rex
+        pane.
+      '';
+    };
+
     daemon.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -111,6 +122,17 @@ in
     # mkBefore: replayed output must come before anything else .zshrc prints.
     programs.zsh.initContent = lib.mkIf cfg.enableZshIntegration (lib.mkBefore (hook "zsh"));
     programs.bash.initExtra = lib.mkIf cfg.enableBashIntegration (lib.mkBefore (hook "bash"));
+
+    # .zshenv is read by every zsh, interactive or not, so this also reaches
+    # an agent started by a script or by Rex's resume job.
+    programs.zsh.envExtra = lib.mkIf (cfg.enableZshIntegration && cfg.fixPath) ''
+      if [ -n "''${REX_BIN_DIR-}" ] && [ -x "$REX_BIN_DIR/rex" ]; then
+        case ":$PATH:" in
+          *":$REX_BIN_DIR:"*) ;;
+          *) PATH="$PATH:$REX_BIN_DIR" ;;
+        esac
+      fi
+    '';
 
     xdg.configFile."rexkeep/policy" = lib.mkIf (cfg.policy != "") { text = cfg.policy; };
     xdg.configFile."rexkeep/env" = lib.mkIf (cfg.env != [ ]) {

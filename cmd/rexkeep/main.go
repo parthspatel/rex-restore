@@ -40,9 +40,13 @@ const usage = `usage: rexkeep <command>
   policy [--expanded TEXT] CMD
                  print what a restore does with CMD: a class, then the command
   doctor         check the setup and say what is wrong
-  install        install the shell hooks and the background daemon
-  uninstall      remove them; --purge also deletes saved state
+  install        install the shell hooks and the background daemon;
+                 "install --codex-hook" only adds the hook that lets Rex
+                 resume Codex (see the README)
+  uninstall      remove them; --purge also deletes saved state;
+                 "uninstall --codex-hook" only removes that hook
   hook SHELL     print the hook for zsh or bash
+  report         tell Rex how to bring a program back (see the README, "Agents")
   state-dir      print the directory rexkeep keeps its state in
 
 environment:
@@ -81,6 +85,8 @@ func main() {
 		err = printHook(os.Args[2:])
 	case "direnv-names":
 		err = direnvNames()
+	case "report":
+		err = runReport(os.Args[2:])
 	case "state-dir":
 		var d string
 		if d, err = state.Dir(); err == nil {
@@ -281,6 +287,13 @@ func decide(cmdline, expanded string) (action, command, expect string) {
 			}
 		}
 		return "prefill", cmdline, ""
+	case policy.Resume:
+		// Rex resumes these itself. If it does, the hook sees a program
+		// start before the first prompt and drops this; if it does not, the
+		// user gets the agent's own way back to the last conversation.
+		if fb := policy.Fallback(cmdline, expanded); fb != "" {
+			return "prefill", fb, ""
+		}
 	}
 	return "none", "", ""
 }
@@ -390,6 +403,9 @@ func runReplay(args []string) error {
 		replay.Forget(dir)
 		return nil
 	}
+	if action == "prefill" && cmd != res.Running {
+		fmt.Println("note\tRex did not resume this program; Enter continues its last conversation")
+	}
 	if action == "auto" && len(back.Dropped) > 0 {
 		// The command would run in other surroundings than it was started
 		// in, possibly against another cluster or account.
@@ -491,6 +507,11 @@ func runInstall(verb string, args []string) error {
 		return err
 	}
 	o := install.Options{Home: home, Bin: bin, StateDir: root, Out: os.Stdout}
+	// --codex-hook is a step of its own: it adds (or, with uninstall,
+	// removes) the Codex hook and does nothing else.
+	if len(args) == 1 && args[0] == "--codex-hook" {
+		return install.CodexHook(home, bin, verb == "uninstall", os.Stdout)
+	}
 	for _, a := range args {
 		switch a {
 		case "--no-daemon":
@@ -502,6 +523,10 @@ func runInstall(verb string, args []string) error {
 		}
 	}
 	if verb == "uninstall" {
+		// The Codex hook too, if "install --codex-hook" had added it.
+		if err := install.CodexHook(home, bin, true, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "rexkeep:", err)
+		}
 		return install.Uninstall(o)
 	}
 	if err := install.Install(o); err != nil {
@@ -536,8 +561,10 @@ func doctor() error {
 	}
 	ok(true, "rex binary", cli.Bin)
 
-	_, lookErr := exec.LookPath("rex")
-	ok(lookErr == nil, "rex on PATH", "needed by Rex's own agent hooks; without it Claude Code and Codex are not resumed")
+	// Rex's agent hooks run "rex" through /bin/sh with the agent's PATH. The
+	// test here uses this process's PATH, which is the pane's.
+	shErr := exec.Command("/bin/sh", "-c", "command -v rex >/dev/null").Run()
+	ok(shErr == nil, "rex on PATH", "needed by Rex's own agent hooks; without it Claude Code is not resumed. An agent started before PATH was fixed keeps its old PATH: restart it")
 
 	ctx := context.Background()
 	var who struct {
@@ -563,10 +590,17 @@ func doctor() error {
 		}
 
 		var rec struct {
-			Records []json.RawMessage `json:"records"`
+			Records []map[string]any `json:"records"`
 		}
 		if err := cli.BlockCall(ctx, b, "program_resume_records", struct{}{}, &rec); err == nil {
 			fmt.Printf("info  %-28s %d (an agent running in this pane should have one)\n", "resume records, this pane", len(rec.Records))
+			for _, r := range rec.Records {
+				fmt.Println("      " + describeRecord(r))
+			}
+			if len(rec.Records) == 0 {
+				fmt.Println("      Rex 1.0.1 has a rule for Codex and OpenCode but neither reports itself;")
+				fmt.Println("      for Codex see \"rexkeep install --codex-hook\" in the README.")
+			}
 		}
 	} else {
 		fmt.Println("info  not inside a Rex pane; pane checks skipped")
@@ -591,6 +625,39 @@ func doctor() error {
 		}
 	}
 	return nil
+}
+
+// describeRecord puts one of Rex's resume records on a line: the command,
+// whether Rex trusts it, and Rex's reason if it does not. The field names
+// are Rex's; fields it does not send are left out.
+func describeRecord(r map[string]any) string {
+	var parts []string
+	for _, key := range []string{"argv", "command", "cwd", "rule"} {
+		switch v := r[key].(type) {
+		case string:
+			if v != "" {
+				parts = append(parts, key+"="+strconv.Quote(v))
+			}
+		case []any:
+			words := make([]string, len(v))
+			for i, w := range v {
+				words[i] = fmt.Sprint(w)
+			}
+			parts = append(parts, key+"="+strconv.Quote(strings.Join(words, " ")))
+		}
+	}
+	if t, ok := r["trusted"].(bool); ok {
+		if t {
+			parts = append(parts, "trusted: Rex will run it after a restart")
+		} else {
+			parts = append(parts, fmt.Sprintf("NOT trusted (%v): Rex will not run it", r["untrusted_reason"]))
+		}
+	}
+	if len(parts) == 0 {
+		data, _ := json.Marshal(r)
+		return string(data)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func errText(err error) string {

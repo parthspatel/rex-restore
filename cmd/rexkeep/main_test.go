@@ -94,3 +94,79 @@ func TestDecideWithExpandedForm(t *testing.T) {
 		}
 	}
 }
+
+func TestDecideOffersAnAgentsOwnWayBack(t *testing.T) {
+	policyWith(t, "resume nvim\n")
+	cases := []struct{ typed, expanded, action, cmd string }{
+		{"claude", "", "prefill", "claude --continue"},
+		{"claude --dangerously-skip-permissions", "", "prefill", "claude --continue"}, // flags are not carried over
+		{"cc", "claude --model opus", "prefill", "claude --continue"},
+		{"codex", "", "prefill", "codex resume --last"},
+		{"opencode .", "", "prefill", "opencode --continue"},
+		{"gemini", "", "none", ""}, // no known way to continue
+		{"nvim notes.md", "", "none", ""},
+	}
+	for _, c := range cases {
+		action, cmd, expect := decide(c.typed, c.expanded)
+		if action != c.action || cmd != c.cmd || expect != "" {
+			t.Errorf("decide(%q, %q) = %q %q %q, want %q %q", c.typed, c.expanded, action, cmd, expect, c.action, c.cmd)
+		}
+	}
+}
+
+func TestOwnerIsTheNearestProgramOfThatName(t *testing.T) {
+	// this process <- sh (hook runner) <- codex <- zsh <- codex (an outer one)
+	tree := map[int]proc{
+		os.Getppid(): {pid: os.Getppid(), ppid: 500, name: "sh"},
+		500:          {pid: 500, ppid: 400, name: "codex", tty: "ttys009"},
+		400:          {pid: 400, ppid: 300, name: "zsh", tty: "ttys009"},
+		300:          {pid: 300, ppid: 1, name: "codex"},
+	}
+	lookup = func(pid int) (proc, error) {
+		p, ok := tree[pid]
+		if !ok {
+			return proc{}, os.ErrNotExist
+		}
+		return p, nil
+	}
+	t.Cleanup(func() { lookup = lookupPS })
+	if p, err := owner("codex"); err != nil || p.pid != 500 || p.tty != "ttys009" {
+		t.Errorf("owner(codex) = %+v, %v", p, err)
+	}
+	if _, err := owner("claude"); err == nil {
+		t.Error("found an owner that is not there")
+	}
+	for _, sh := range []string{"zsh", "sh", "bash"} {
+		if _, err := owner(sh); err == nil {
+			t.Errorf("a shell (%s) was accepted as the owner of a record", sh)
+		}
+	}
+}
+
+func TestReportDoesNothingOutsideASupportingTerminal(t *testing.T) {
+	t.Setenv("OSC7577_TOKEN", "")
+	lookup = func(int) (proc, error) { t.Error("looked at processes without a token"); return proc{}, os.ErrNotExist }
+	t.Cleanup(func() { lookup = lookupPS })
+	if err := runReport([]string{"--owner", "codex", "--", "codex", "resume", "x"}); err != nil {
+		t.Errorf("without a token: %v", err)
+	}
+}
+
+func TestReportRefusesBadInput(t *testing.T) {
+	t.Setenv("OSC7577_TOKEN", "dummy-token-replace-me")
+	lookup = func(int) (proc, error) { return proc{}, os.ErrNotExist }
+	t.Cleanup(func() { lookup = lookupPS })
+	for _, args := range [][]string{
+		{"--owner", "codex"},                           // neither a command nor --clear
+		{"--owner", "codex", "--clear", "--", "codex"}, // both
+		{"--", "codex", "resume", "x"},                 // no owner
+		{"--owner", "zsh", "--", "vim"},                // a shell as owner
+		{"--agent", "nosuch"},                          // unknown agent
+		{"--owner", "codex", "--", "codex", "resume"},  // owner not found above us
+		{"--bogus"},
+	} {
+		if err := runReport(args); err == nil {
+			t.Errorf("runReport(%v) succeeded", args)
+		}
+	}
+}

@@ -3,8 +3,11 @@
 package e2e
 
 import (
+	_ "embed"
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -404,5 +407,112 @@ func TestEnvironment(t *testing.T) {
 	}
 	if n := count(h.lines("env.log"), "b profile=[] region=[from-zshrc] kube=["+filepath.Join(h.dir, "kube")+"]"); n != 1 {
 		t.Errorf("pane b's command ran %d times, want 1:\n%s", n, strings.Join(h.lines("env.log"), "\n"))
+	}
+}
+
+//go:embed testdata/standin/main.go
+var standinSource string
+
+// TestReporterMakesRexResumeAnAgent: Rex 1.0.1 has a rule for Codex but
+// Codex does not report itself. With "rexkeep report" as its hook, Rex holds
+// a trusted record and runs "codex resume <id>" after a crash, and rexkeep
+// stands back.
+//
+// The agent is a stand-in built from testdata/standin; the real Codex is not
+// started by any test.
+func TestReporterMakesRexResumeAnAgent(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("SKIP: building the stand-in agent needs go")
+	}
+	h := newHarness(t)
+	src := filepath.Join(h.dir, "standin.go")
+	h.write("standin.go", standinSource)
+	build := exec.Command("go", "build", "-o", filepath.Join(h.dir, "bin", "codex"), src)
+	build.Dir = h.dir
+	build.Env = append(os.Environ(), "GOCACHE="+filepath.Join(h.dir, "gocache"), "GO111MODULE=off")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building the stand-in: %v\n%s", err, out)
+	}
+	const session = "0199a1b2-c3d4-7e5f-8a6b-0123456789ab"
+	h.write("rc-extra.zsh", "export E2E_SESSION="+session+" REXKEEP_AUTO_DELAY=40\n")
+	h.start()
+	h.startDaemon()
+	p := h.newPane("agent", "zdot")
+	p.run("codex")
+	p.waitScreen("STANDIN READY " + session)
+	if strings.Contains(p.screen(), "HOOK FAILED") {
+		t.Fatalf("the reporter failed:\n%s", tail(p.screen()))
+	}
+
+	var recs struct {
+		Records []map[string]any `json:"records"`
+	}
+	h.waitFor("Rex to hold a resume record", 10*time.Second, func() bool {
+		out, err := h.rex("block", "call", "-b", p.block, "program_resume_records", "{}")
+		return err == nil && json.Unmarshal([]byte(out), &recs) == nil && len(recs.Records) > 0
+	})
+	rec, _ := json.Marshal(recs.Records)
+	t.Logf("resume records: %s", rec)
+	if len(recs.Records) != 1 || recs.Records[0]["trusted"] != true {
+		t.Fatalf("want one trusted record, got %s", rec)
+	}
+	time.Sleep(3 * time.Second)
+
+	h.crash()
+	h.start()
+	h.waitFor("Rex to run the resume command", 20*time.Second, func() bool {
+		return count(h.lines("agent.log"), "codex resume "+session) == 1
+	})
+	p.waitScreen("STANDIN READY " + session)
+	if strings.Contains(p.screen(), "any key cancels") {
+		t.Error("rexkeep started a countdown in a pane Rex resumed")
+	}
+	// The resumed agent reports again, as the protocol asks.
+	h.waitFor("the resumed agent to have a record again", 10*time.Second, func() bool {
+		out, err := h.rex("block", "call", "-b", p.block, "program_resume_records", "{}")
+		return err == nil && json.Unmarshal([]byte(out), &recs) == nil && len(recs.Records) == 1
+	})
+
+	// Once it has run for a while and ends, rexkeep offers nothing more.
+	time.Sleep(7 * time.Second)
+	p.key("ctrl+c")
+	p.waitPrompt()
+	if line := strings.TrimSpace(p.lastLine()); line != strings.TrimSpace(prompt) {
+		t.Errorf("something was put at the prompt after the agent ended: %q", line)
+	}
+	if n := len(h.lines("agent.log")); n != 2 {
+		t.Errorf("the agent started %d times, want 2:\n%s", n, strings.Join(h.lines("agent.log"), "\n"))
+	}
+}
+
+// TestAgentRexDoesNotResume: an agent without a record (no reporter) is not
+// brought back by Rex. rexkeep then puts the agent's own way to continue at
+// the prompt, and does not run it.
+func TestAgentRexDoesNotResume(t *testing.T) {
+	h := newHarness(t)
+	// A program called "opencode" that reports nothing.
+	h.write("bin/opencode", "#!/bin/sh\necho \"opencode $*\" >> \"$E2E_DIR/agent.log\"\nexec sleep 600\n")
+	if err := os.Chmod(filepath.Join(h.dir, "bin", "opencode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.start()
+	h.startDaemon()
+	p := h.newPane("agent", "zdot")
+	p.run("opencode .")
+	p.waitProgram("sleep")
+	time.Sleep(3 * time.Second)
+
+	h.crash()
+	h.start()
+	p.waitPrompt()
+	h.waitFor("the way back to be at the prompt", 15*time.Second, func() bool {
+		return strings.TrimSpace(p.lastLine()) == strings.TrimSpace(prompt)+" opencode --continue"
+	})
+	if !strings.Contains(p.screen(), "Rex did not resume this program") {
+		t.Errorf("no explanation shown:\n%s", tail(p.screen()))
+	}
+	time.Sleep(3 * time.Second)
+	if n := len(h.lines("agent.log")); n != 1 {
+		t.Errorf("the agent started %d times, want 1", n)
 	}
 }
