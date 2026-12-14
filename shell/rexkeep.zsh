@@ -305,7 +305,11 @@ fi
 # what the pane exported before is still the pane's own. REXKEEP_BASED says
 # that a baseline was taken; it is missing when the shell before this one
 # replaced itself before it reached a prompt.
-if (( _rexkeep_fresh )) || [[ ${REXKEEP_BASED-} != "$REX_BLOCK" ]]; then
+# "new": the baseline is that of a shell that starts a pane, where a value
+# showing over direnv's is a startup file's doing and not the pane's.
+if (( _rexkeep_fresh )); then
+  typeset -g _rexkeep_base=new
+elif [[ ${REXKEEP_BASED-} != "$REX_BLOCK" ]]; then
   typeset -g _rexkeep_base=1
 fi
 unset _rexkeep_fresh
@@ -319,6 +323,8 @@ unset _rexkeep_fresh
 # flight, so finding it after a restart means the server died under it.
 # A command typed with a leading space is left out, as in the shell history.
 _rexkeep_preexec() {
+  # A baseline taken after a command has run is not a starting shell's.
+  [[ -n ${_rexkeep_base-} ]] && typeset -g _rexkeep_base=1
   [[ -e $_rexkeep_root/disabled ]] && return 0
   if [[ -n ${_rexkeep_cmd-} ]]; then
     # The line editor has not started yet, so this command was not typed:
@@ -382,9 +388,11 @@ _rexkeep_precmd() {
   : ${_rexkeep_inst:=$$.$RANDOM$RANDOM}
   (( _rexkeep_seq++ ))
   if [[ -n ${_rexkeep_base-} ]]; then
+    local fresh=
+    [[ $_rexkeep_base == new ]] && fresh=1
     unset _rexkeep_base
     export REXKEEP_BASED=$REX_BLOCK
-    ( "${REXKEEP_BIN:-rexkeep}" snap --env-base --seq "$_rexkeep_inst:$_rexkeep_seq" "$REX_BLOCK" </dev/null &>/dev/null & )
+    ( REXKEEP_FRESH=$fresh "${REXKEEP_BIN:-rexkeep}" snap --env-base --seq "$_rexkeep_inst:$_rexkeep_seq" "$REX_BLOCK" </dev/null &>/dev/null & )
   else
     ( "${REXKEEP_BIN:-rexkeep}" snap --env --seq "$_rexkeep_inst:$_rexkeep_seq" "$REX_BLOCK" </dev/null &>/dev/null & )
   fi

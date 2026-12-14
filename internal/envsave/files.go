@@ -99,9 +99,17 @@ func save(blockDir, live string, environ, user []string, base bool, seq string) 
 		// What shows over direnv's value before the pane has done anything
 		// is a startup file's doing (one that loads direnv early and sets
 		// the variable later), unless rexkeep has just put it back.
+		//
+		// Only a shell that starts a pane says so (REXKEEP_FRESH, from the
+		// hook, at its first prompt). One that replaced another, or took
+		// its baseline late, carries what the pane itself has set.
 		startOver := map[string]bool{}
-		for n := range p.over {
-			startOver[n] = true
+		for _, kv := range environ {
+			if kv == "REXKEEP_FRESH=1" {
+				for n := range p.over {
+					startOver[n] = true
+				}
+			}
 		}
 		applied := filepath.Join(blockDir, "env_applied")
 		if data, err := os.ReadFile(applied); err == nil {
@@ -209,7 +217,12 @@ func save(blockDir, live string, environ, user []string, base bool, seq string) 
 			}
 		}
 		if unknown[n] {
-			lost[n] = true // not one to save, and direnv's would show instead
+			// Not one to save, and direnv's would show instead. Unless it
+			// showed at the baseline already, the same value: a startup
+			// file's doing, which comes back with the startup file.
+			if m, was := wasOdd[n]; !startOver[n] || !was || m != "" && m != p.marks[n] {
+				lost[n] = true
+			}
 			continue
 		}
 		changed[n] = cur[n] // empty for a variable the pane unset

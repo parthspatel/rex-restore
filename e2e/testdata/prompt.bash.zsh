@@ -245,7 +245,7 @@ else
 fi
 
 # Which commands are recorded as running.
-start 0 "" "set -o noclobber; alias k=cat; alias sd='env '; HISTCONTROL=ignoreboth" $'PROMPT_COMMAND+=$\'\\n\'"true after"'
+start 0 "" "set -o noclobber; set -u; alias k=cat; alias sd='env '; HISTCONTROL=ignoreboth; forever() { \"\$@\"; }" $'PROMPT_COMMAND+=$\'\\n\'"true after"'
 await 'P> '; collect 0.5
 run 'cat'; a=$REPLY; finish; [[ ! -e $block/live/running ]]; b=$?
 check record $(( b == 0 )) "nothing is running at a prompt"
@@ -256,6 +256,11 @@ run ' cat -u'; a=$REPLY; finish
 [[ -z $a ]]; check record-space $(( $? == 0 )) "a line kept out of the history is not recorded, nor the line before it ($a)"
 run 'cat | cat'; a=$REPLY; finish
 [[ $a == 'cat | cat' ]]; check record-pipe $(( $? == 0 )) "a pipeline is recorded whole ($a)"
+# A line kept out of the history, after one that begins with the letters of
+# a keyword and holds the same command: the earlier line is not taken for it.
+run 'forever cat'; a=$REPLY; finish
+run ' cat'; b=$REPLY; finish
+[[ $a == 'forever cat' && -z $b ]]; check record-keyword-letters $(( $? == 0 )) "a word that only begins like a keyword holds no commands ($a/$b)"
 if (( major >= 4 )); then
   # The second time the history skips the line: what runs has to tell.
   run 'cat |& cat'; finish

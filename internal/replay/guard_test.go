@@ -502,6 +502,13 @@ func TestGuardKeepsANoteDatedAfterTheNewStart(t *testing.T) {
 	start := run2.Started.Add(-10 * time.Minute)
 	res := ranFor("k9s", start, 0)
 	NoteServerEnd(root, run1.Instance, start.Add(-time.Hour), run2.Started.Add(3*time.Second))
+	// Where the state does not name its run, the note may be of a server
+	// beside this one, which is still up: it vouches for nothing.
+	if ok, _ := DefaultGuard.Allow(dir, res, run2, 1); ok {
+		t.Error("started on a late note that may be of another server")
+	}
+	os.Remove(ledgerPath(dir))
+	res.Run = run1.Instance
 	if ok, why := DefaultGuard.Allow(dir, res, run2, 1); !ok {
 		t.Errorf("held although the server lived 10 min: %s", why)
 	}
@@ -510,5 +517,45 @@ func TestGuardKeepsANoteDatedAfterTheNewStart(t *testing.T) {
 	NoteServerEnd(root, run1.Instance, time.Time{}, run2.Started.Add(3*time.Second))
 	if ok, _ := DefaultGuard.Allow(dir, res, run2, 1); ok {
 		t.Error("started on a note that does not say when its run began")
+	}
+}
+
+// From a review: state that names its run, and a note of a later run. The
+// note vouches for nothing, but the later run's start still cuts a late
+// stamp: the command's own run had ended by then.
+func TestGuardCutsALateStampAtTheNextRunAlsoWhenTheRunIsNamed(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "blocks", "b")
+	os.MkdirAll(dir, 0o700)
+	start := run2.Started.Add(-time.Hour)
+	res := ranFor("crasher", start, 5*time.Minute)
+	res.Run = "run-0"
+	NoteServerEnd(root, run1.Instance, start.Add(12*time.Second), start.Add(20*time.Second))
+	if ok, why := DefaultGuard.Allow(dir, res, run2, 1); ok || !strings.Contains(why, "12 s") {
+		t.Errorf("the next run began 12 s in: ok=%v why=%q", ok, why)
+	}
+}
+
+// From a review: a run that ended before its first capture leaves a live/
+// without scrollback. Its command is carried over; the name of the run must
+// go with it, and an older generation's must not stay in its place.
+func TestSettleCarriesTheRunOfTheCommand(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "restored", "scrollback.vt", "older\r\n", run1)
+	put(t, dir, "restored", "run", "run-1\n", run1)
+	put(t, dir, "live", "running", "sleep 600\n", run2)
+	if _, err := Settle(dir, run3.Started); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLine(filepath.Join(dir, "restored", "run")); got != "" {
+		t.Errorf("the older generation's run was kept for a newer command: %q", got)
+	}
+	put(t, dir, "live", "running", "sleep 600\n", run3)
+	put(t, dir, "live", "run", "run-3\n", run3)
+	if _, err := Settle(dir, run3.Started.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLine(filepath.Join(dir, "restored", "run")); got != "run-3" {
+		t.Errorf("restored/run = %q", got)
 	}
 }

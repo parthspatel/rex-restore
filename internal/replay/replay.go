@@ -126,7 +126,9 @@ func Settle(blockDir string, since time.Time) (bool, error) {
 			// in flight, whatever the older generation says.
 			_ = os.Remove(filepath.Join(restored, "running"))
 			_ = os.Remove(filepath.Join(restored, "ended"))
-			names := []string{"cwd", "last_cmd", "running", "ended"}
+			// And the run they are of: the older generation's is not it.
+			_ = os.Remove(filepath.Join(restored, "run"))
+			names := []string{"cwd", "last_cmd", "running", "ended", "run"}
 			// The same goes for the saved environment, once the run's shell
 			// had taken its baseline.
 			if exists(filepath.Join(live, "env_base")) {

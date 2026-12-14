@@ -296,6 +296,27 @@ The remaining low ones were taken up after that:
 - A call on the socket that is given up while it is being sent says so, instead of
   reporting a write that timed out.
 
+A review of that round (15 findings: 1 high, 4 medium, 10 low; all confirmed, all fixed):
+
+- High, and new in that round: state that named its run, with a note of a later run, no
+  longer cut a late end stamp at all. Any note of a run that began after the command started
+  cuts the stamp at that start, whoever's it is; only vouching needs the names to match.
+- `restored/run` is replaced together with `running` when a run ends before its first
+  capture. A note seen after the next server's start vouches only where the state names its
+  run.
+- Policy: assignments with substitutions behind `env`, `sudo` or `if`; braces inside a word
+  (`logs/{app,db}/open`) no longer start commands; the words after a script file
+  (`bash bench.sh -c 4 x`) and the options of the command `env` runs are not scripts;
+  `fish -C`; `eval` behind `repeat` and `coproc`.
+- bash: `set -u` no longer stops the prompt function; a word that only begins with the
+  letters of a keyword (`timeout`, `forever`) is not taken to hold the command that runs.
+- A value over direnv's at the baseline is a startup file's only in a shell that starts a
+  pane and takes the baseline at its first prompt (`REXKEEP_FRESH`); after `exec zsh` it is
+  the pane's, as before. A startup file's unsavable value over direnv's is not reported as
+  lost.
+- The address check looks at every element of a value and at `DOMAIN/user:password@host`.
+- The Codex side copy never replaces an earlier one, also when ninety-nine exist.
+
 Left as they are, known:
 
 - A refused connection is taken for a server that is gone; a live server with a full accept

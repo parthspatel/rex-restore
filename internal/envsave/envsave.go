@@ -144,8 +144,18 @@ func Allowed(name string, user []string) bool {
 // characters (so it stays one line, and one word of a hook line), not longer
 // than MaxValue, and not an address with a password in it.
 func ValidValue(v string) bool {
-	// With a scheme in front, the pattern for that form has decided.
-	return validText(v) && (scheme.MatchString(v) || !bareUserinfo.MatchString(v))
+	if !validText(v) {
+		return false
+	}
+	// A value may be a list, or hold an address after other words: each
+	// element is looked at. With a scheme in front of one, the pattern for
+	// that form has decided.
+	for _, el := range strings.FieldsFunc(v, func(r rune) bool { return r == ' ' || r == '\t' || r == ',' || r == ';' }) {
+		if !scheme.MatchString(el) && bareUserinfo.MatchString(el) {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidFor is ValidValue for the variable name. The built-in variables hold
@@ -186,7 +196,9 @@ var userinfo = regexp.MustCompile(`://[^/@\s]+@|://[^/@\s]*:[^@\s]*@`)
 var scheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
 // bareUserinfo is user:password@host without a scheme in front.
-var bareUserinfo = regexp.MustCompile(`^(//)?[^/@\s:]*:[^@\s]+@`)
+// The user may be "DOMAIN/user", but does not start with a slash: a list of
+// directories ("/usr/bin:/opt/python@3/bin") is no address.
+var bareUserinfo = regexp.MustCompile(`^(//+)?([^/@\s:][^@\s:]*)?:[^@\s]+@`)
 
 // secretAssign is a password given by name inside a value: a query string
 // (?password=...) or a connection string (Password=...;).

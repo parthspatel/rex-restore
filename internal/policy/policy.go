@@ -268,6 +268,9 @@ func parts(cmdline string) []string {
 	// assignment: "PATH=$(pwd)/bin:$PATH git push". The command comes
 	// after that word, and value is set while the rest of it goes by.
 	var assign []bool
+	// For each open bracket, whether it stood inside a word without being
+	// a substitution: the braces of "logs/{app,db}/open", a glob qualifier.
+	var glued []bool
 	value := false
 	line := []rune(cmdline)
 	for i, c := range line {
@@ -285,14 +288,20 @@ func parts(cmdline string) []string {
 		case c == '(' || c == '{':
 			subst = append(subst, i > 0 && line[i-1] == '$')
 			assign = append(assign, leadingAssignment(b.String()))
+			glued = append(glued, i > 0 && !strings.ContainsRune(" \t\n\r;|&$(){}", line[i-1]))
 			c = '\n'
 		case c == ')' || c == '}':
 			was := len(subst) > 0 && subst[len(subst)-1]
 			own := len(assign) > 0 && assign[len(assign)-1]
+			inWord := len(glued) > 0 && glued[len(glued)-1]
 			if len(subst) > 0 {
-				subst, assign = subst[:len(subst)-1], assign[:len(assign)-1]
+				subst, assign, glued = subst[:len(subst)-1], assign[:len(assign)-1], glued[:len(glued)-1]
 			}
 			c = '\n'
+			if inWord && i+1 < len(line) && !strings.ContainsRune(" \t\n\r;|&)}", line[i+1]) {
+				// The rest of a word with braces in it is no command.
+				c = ' '
+			}
 			if was && i+1 < len(line) && !strings.ContainsRune(" \t\n\r;|&)}", line[i+1]) {
 				// "$(pwd):/code" and "${DIR}/open": what follows is the
 				// rest of an argument, not the start of a command. It is
@@ -380,12 +389,22 @@ func leadingAssignment(text string) bool {
 	if len(f) == 0 || strings.HasSuffix(text, " ") || strings.HasSuffix(text, "\t") {
 		return false
 	}
-	for _, w := range f {
-		if !isAssignment(w) {
+	// Wrappers and their options may stand before the assignments ("env
+	// A=$(x)/y cmd", "sudo -E A=..."), and the words of a condition.
+	seen := false
+	for k, w := range f {
+		_, wrapper := wrappers[filepath.Base(w)]
+		switch {
+		case isAssignment(w):
+			seen = true
+		case seen:
+			return false
+		case leaders[w] || wrapper || strings.HasPrefix(w, "-") && k > 0:
+		default:
 			return false
 		}
 	}
-	return true
+	return seen
 }
 
 func isAssignment(w string) bool {
@@ -586,47 +605,88 @@ func scripts(part string) []string {
 		out = append(out, substitutions(part))
 	}
 	f := fields(part)
-	shell, env := false, false
+	shell := ""   // the shell whose options are being read, or empty
+	env := false  // env's own options are being read
+	consumed := 0 // words up to here are options' values or a script
 	// "eval" is one where it is the program, not where it is an argument
 	// ("grep eval notes"). Where the program is not known for certain, any
-	// word may be it.
+	// word may be it; so it may behind a word that takes a command and is
+	// not peeled off as a wrapper.
 	prog, sure := words(part)
-	evals := !sure || len(prog) > 0 && filepath.Base(prog[0]) == "eval"
+	evals := !sure || len(prog) > 0 && filepath.Base(prog[0]) == "eval" ||
+		len(f) > 0 && (f[0] == "repeat" || f[0] == "coproc")
+	option := func(w string) bool { return strings.HasPrefix(w, "-") || strings.HasPrefix(w, "+") }
+	short := func(w, letters string) bool {
+		return strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.ContainsAny(w, letters)
+	}
+	// script takes the script that follows the option at i: the next word
+	// that is not an option. A word before it that an "o" in a bundle takes
+	// as its value ("bash -ceo pipefail '...'") is looked at as well, since
+	// which one it is depends on the options. What follows the script are
+	// its arguments, and no commands.
+	script := func(i int) {
+		values := strings.Count(f[i], "o") + strings.Count(f[i], "O")
+		if strings.HasPrefix(f[i], "--") {
+			values = 0
+		}
+		for k := i + 1; k < len(f); k++ {
+			consumed = k
+			if option(f[k]) {
+				if short(f[k], "oO") || strings.HasPrefix(f[k], "+") {
+					values++
+				}
+				continue
+			}
+			out = append(out, f[k])
+			if values == 0 {
+				break
+			}
+			values--
+		}
+		if shell != "fish" {
+			shell = "" // one script; fish takes several -c
+		}
+	}
 	for i, w := range f {
 		base := filepath.Base(w)
 		switch {
-		case shell && (w == "--command" || w == "--session-command" || w == "--init-command"):
-			// su and fish spell -c out. As with -c, every later word
-			// that is not an option is looked at.
-			for _, next := range f[i+1:] {
-				if !strings.HasPrefix(next, "-") {
-					out = append(out, next)
-				}
-			}
-		case shell && longScript(w) != "":
+		case i <= consumed && i > 0:
+		case shell != "" && (w == "--command" || w == "--session-command" || w == "--init-command"):
+			// su and fish spell -c out.
+			script(i)
+		case shell != "" && longScript(w) != "":
 			out = append(out, longScript(w))
-		case shell && strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "c"):
-			// -c, or letters with it: -lc, -ce. The script is the next
-			// word that is neither an option nor the value of one
-			// ("bash -ceo pipefail '...'"). Which that is depends on the
-			// options, so every word after is looked at.
-			for _, next := range f[i+1:] {
-				if !strings.HasPrefix(next, "-") {
-					out = append(out, next)
-				}
+		case shell != "" && short(w, "c"), shell == "fish" && short(w, "C"):
+			// -c, or letters with it: -lc, -ce. fish has -C as well, for
+			// commands to run first.
+			script(i)
+		case shell != "" && shell != "su" && !option(w):
+			// A script file (after su, a user). Its options and words are
+			// its own: "bash bench.sh -c 4 x" runs no "x". The value of an
+			// option before it ("-o pipefail", "--rcfile f") is no file.
+			if prev := f[i-1]; !(short(prev, "oO") || strings.HasPrefix(prev, "+") || prev == "--rcfile" || prev == "--init-file") {
+				shell = ""
 			}
 		case env && w == "--split-string" && i+1 < len(f):
 			out = append(out, f[i+1])
+			consumed = i + 1
 		case env && strings.HasPrefix(w, "--split-string="):
 			out = append(out, strings.TrimPrefix(w, "--split-string="))
-		case env && strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "S"):
+		case env && short(w, "S"):
 			// -Sscript, or -S at the end of a bundle ("env -iS 'a b'"),
 			// or in the middle of one.
 			if rest := w[strings.IndexByte(w, 'S')+1:]; rest != "" {
 				out = append(out, rest)
 			} else if i+1 < len(f) {
 				out = append(out, f[i+1])
+				consumed = i + 1
 			}
+		case env && (w == "-u" || w == "-C" || w == "-P") && i+1 < len(f):
+			consumed = i + 1 // the option's value
+		case env && !option(w) && !isAssignment(w):
+			// The command env runs: from here on the options are its own
+			// ("env X=1 curl -sS url" splits no string).
+			env = false
 		case evals && base == "eval" && i+1 < len(f):
 			// Its words, joined, are a command line.
 			rest := f[i+1:]
@@ -641,7 +701,9 @@ func scripts(part string) []string {
 		if strings.Contains(w, "$(") || strings.Contains(w, "`") {
 			out = append(out, substitutions(w))
 		}
-		shell = shell || scriptShells[base]
+		if shell == "" && scriptShells[base] && i >= consumed {
+			shell = base
+		}
 		env = env || base == "env"
 	}
 	return out

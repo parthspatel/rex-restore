@@ -121,6 +121,7 @@ _rexkeep_declined() {
 }
 
 _rexkeep_env=
+_rexkeep_over=
 _rexkeep_venv=
 _rexkeep_cmd=
 _rexkeep_run=0
@@ -135,9 +136,11 @@ _rexkeep_again=
 # shown before it runs: rexkeep is told to offer the command and no more.
 _rexkeep_can_fill=
 [ "${BASH_VERSINFO[0]}" -ge 4 ] && _rexkeep_can_fill=1
-_rexkeep_base=${_rexkeep_fresh:+1}
+# "new": the baseline is that of a shell that starts a pane, where a value
+# showing over direnv's is a startup file's doing.
+_rexkeep_base=${_rexkeep_fresh:+new}
 # See the zsh hook for REXKEEP_BASED.
-[ "${REXKEEP_BASED-}" = "$REX_BLOCK" ] || _rexkeep_base=1
+[ "${REXKEEP_BASED-}" = "$REX_BLOCK" ] || _rexkeep_base=${_rexkeep_base:-1}
 if [ -n "$_rexkeep_fresh" ] && [ -d "$_rexkeep_dir" ]; then
   # rexkeep prints the saved output to the terminal itself; what comes back
   # here is only the directory to return to. If it cannot answer, leave the
@@ -219,13 +222,20 @@ _rexkeep_is_running() {
   [ -n "$REPLY" ] || return 1
   # bash prints the command with its own spacing ("ls 2> /dev/null" for
   # "ls 2>/dev/null"): the two are compared without any.
+  # A line that holds the command without beginning with it is taken only
+  # where it begins with a word that holds commands, and that is told
+  # while the words still stand apart: "timeout 5 x" begins with no "time".
+  local holds=
+  case $full in
+    '!'*|'{'*|'('*|'[['*) holds=1 ;;
+    'time '*|'if '*|'while '*|'until '*|'for '*|'case '*|'select '*|'function '*|'coproc '*) holds=1 ;;
+  esac
   full=${full//[[:space:]]/} REPLY=${REPLY//[[:space:]]/}
   case $full in
     "$REPLY"|"$REPLY"[\;\&\|\#]*) return 0 ;;
     # "ls |& cat" is about to run as "ls 2>&1".
     "${REPLY%'2>&1'}|&"*) case $REPLY in *'2>&1') return 0 ;; esac ;;
-    '!'*|'{'*|'('*|'[['*|'time'*|'if'*|'while'*|'until'*|'for'*|'case'*|'select'*|'function'*|'coproc'*)
-      case $full in *"$REPLY"*) return 0 ;; esac ;;
+    *"$REPLY"*) [ -z "$holds" ] || return 0 ;;
   esac
   return 1
 }
@@ -549,7 +559,11 @@ _rexkeep_precmd() {
 
 _rexkeep_prompt() {
   local st=$?
-  [ -e "$_rexkeep_root/disabled" ] && return $st
+  if [ -e "$_rexkeep_root/disabled" ]; then
+    # A baseline taken later is not that of a shell that has just started.
+    [ -z "$_rexkeep_base" ] || _rexkeep_base=1
+    return $st
+  fi
   # When the server dies the pane hangs up and the running command is
   # killed. Where bash itself is not (the hangup signal can be ignored from
   # outside), this still runs once. The terminal is gone by then: leave the
@@ -647,9 +661,11 @@ EOT
   # order, and the later prompt's must be the one that stays.
   _rexkeep_seq=$((_rexkeep_seq + 1))
   if [ -n "$_rexkeep_base" ]; then
+    local fresh=
+    [ "$_rexkeep_base" = new ] && [ "$_rexkeep_prompts" = 1 ] && fresh=1
     _rexkeep_base=
     export REXKEEP_BASED=$REX_BLOCK
-    ( "${REXKEEP_BIN:-rexkeep}" snap --env-base --seq "$_rexkeep_inst:$_rexkeep_seq" "$REX_BLOCK" </dev/null >/dev/null 2>&1 & )
+    ( REXKEEP_FRESH=$fresh "${REXKEEP_BIN:-rexkeep}" snap --env-base --seq "$_rexkeep_inst:$_rexkeep_seq" "$REX_BLOCK" </dev/null >/dev/null 2>&1 & )
   else
     ( "${REXKEEP_BIN:-rexkeep}" snap --env --seq "$_rexkeep_inst:$_rexkeep_seq" "$REX_BLOCK" </dev/null >/dev/null 2>&1 & )
   fi

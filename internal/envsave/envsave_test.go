@@ -636,6 +636,14 @@ func TestBareAddresses(t *testing.T) {
 		// From the last review: an address further on is not a scheme in front.
 		"admin:hunter2@db.internal:5432/app?sslrootcert=file:///etc/ca.pem": false,
 		"deploy:s3cr3t@10.0.0.5,http://fallback":                            false,
+		// And every element of a value, with a domain before the user.
+		"CORP/admin:Passw0rd@10.0.0.5":            false,
+		" admin:pw@host":                          false,
+		"host=db admin:pw@db":                     false,
+		"///admin:pw@host":                        false,
+		"http://a/x,deploy:s3cr3t@10.0.0.5":       false,
+		"/usr/bin:/opt/homebrew/opt/python@3/bin": true,
+		"git@github.com:org/repo":                 true,
 	} {
 		if got := ValidValue(v); got != want {
 			t.Errorf("ValidValue(%q) = %v", v, got)
@@ -663,7 +671,7 @@ func TestBareAddresses(t *testing.T) {
 func TestOverDirenvAtTheBaselineIsNotThePanes(t *testing.T) {
 	diff := "DIRENV_DIFF=" + direnvDiff(t, map[string]string{}, map[string]string{"AWS_PROFILE": "prod"})
 	dir := t.TempDir()
-	Save(dir, []string{"AWS_PROFILE=dev", diff}, nil, true, "")
+	Save(dir, []string{"AWS_PROFILE=dev", diff, "REXKEEP_FRESH=1"}, nil, true, "")
 	Save(dir, []string{"AWS_PROFILE=dev", diff}, nil, false, "")
 	if got, has := env(t, dir, "live", "env")["AWS_PROFILE"]; has {
 		t.Errorf("a startup file's value over direnv's was saved as the pane's: %q", got)
@@ -683,5 +691,37 @@ func TestOverDirenvAtTheBaselineIsNotThePanes(t *testing.T) {
 	Save(dir, []string{"AWS_PROFILE=stage", diff}, nil, false, "")
 	if got := env(t, dir, "live", "env")["AWS_PROFILE"]; got != "stage" {
 		t.Errorf("after a restart: saved %q", got)
+	}
+}
+
+// From a review: a baseline is also taken by a shell that replaced another
+// (exec zsh after the hook was installed). What shows over direnv's there may
+// be the pane's own export, and is saved as before.
+func TestOverDirenvAtALateBaselineIsStillThePanes(t *testing.T) {
+	diff := "DIRENV_DIFF=" + direnvDiff(t, map[string]string{}, map[string]string{"AWS_PROFILE": "prod"})
+	dir := t.TempDir()
+	Save(dir, []string{"AWS_PROFILE=stage", diff}, nil, true, "")
+	Save(dir, []string{"AWS_PROFILE=stage", diff}, nil, false, "")
+	if got := env(t, dir, "live", "env")["AWS_PROFILE"]; got != "stage" {
+		t.Errorf("the pane's value over direnv's: saved %q", got)
+	}
+}
+
+// From a review: a startup file's value that is not one to save, showing
+// over direnv's, is not something the pane lost.
+func TestUnsavedStartupValueOverDirenvIsNotLost(t *testing.T) {
+	user := []string{"GIT_REMOTE"}
+	diff := "DIRENV_DIFF=" + direnvDiff(t, map[string]string{}, map[string]string{"GIT_REMOTE": "ssh://example/x"})
+	envv := []string{"GIT_REMOTE=ssh://git:pw@example.com/org", diff}
+	dir := t.TempDir()
+	Save(dir, append([]string{"REXKEEP_FRESH=1"}, envv...), user, true, "")
+	Save(dir, envv, user, false, "")
+	if data, err := os.ReadFile(filepath.Join(dir, "live", "env")); err == nil && len(data) > 0 {
+		t.Errorf("the pane changed nothing, yet env says:\n%s", data)
+	}
+	// Another such value, set in the pane, is lost and said to be.
+	Save(dir, []string{"GIT_REMOTE=ssh://git:other@example.com/org", diff}, user, false, "")
+	if data, _ := os.ReadFile(filepath.Join(dir, "live", "env")); string(data) != "GIT_REMOTE\n" {
+		t.Errorf("a value the pane set that cannot be saved: env = %q", data)
 	}
 }

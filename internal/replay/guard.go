@@ -85,19 +85,28 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 		// a run that had begun when the command started; one that does not
 		// say when its run began can still shorten the life, never vouch
 		// for it.
-		run, began, died := serverEnd(filepath.Dir(filepath.Dir(blockDir)), srv)
+		//
+		// A note of another run that began after the command started still
+		// says one thing, whoever's it is: taken for a later run of this
+		// pane's server, the command's own had ended by then. That can only
+		// shorten the life.
+		run, began, died, slow := serverEnd(filepath.Dir(filepath.Dir(blockDir)), srv)
 		var later time.Time // a later run began here: this command's had ended
 		sure := false       // the note is of the run the command started in
 		switch {
-		case res.Run != "":
-			if sure = res.Run == run; !sure {
-				died = time.Time{}
-			}
-		case began.IsZero():
-		case began.After(res.RunningAt):
-			later, died = began, time.Time{}
-		default:
+		case res.Run != "" && res.Run == run:
 			sure = true
+		case res.Run != "" || began.After(res.RunningAt):
+			if began.After(res.RunningAt) {
+				later = began
+			}
+			died = time.Time{}
+		case began.IsZero():
+		default:
+			// Seen late, the end is this run's start only on the word that
+			// the noted run came before this one. A server beside this one
+			// would say the same: it may shorten the life, not vouch for it.
+			sure = !slow
 		}
 		var end time.Time
 		for _, at := range []time.Time{res.EndedAt, res.SeenAt} {
@@ -175,15 +184,16 @@ func NoteServerEnd(root, instance string, started, at time.Time) error {
 }
 
 // serverEnd returns which run before srv was seen to go away, when, and when
-// it had started, as far as that was noted, and zero values otherwise.
-func serverEnd(root string, srv Server) (run string, began, end time.Time) {
+// it had started, as far as that was noted, and zero values otherwise. slow
+// says the end was noted after srv had started, and is given as that start.
+func serverEnd(root string, srv Server) (run string, began, end time.Time, slow bool) {
 	f := strings.Split(readLine(filepath.Join(root, "server-end")), "\t")
 	if len(f) < 2 || f[0] == "" || f[0] == srv.Instance {
-		return "", time.Time{}, time.Time{}
+		return "", time.Time{}, time.Time{}, false
 	}
 	end, err := time.Parse(time.RFC3339Nano, f[1])
 	if err != nil {
-		return "", time.Time{}, time.Time{}
+		return "", time.Time{}, time.Time{}, false
 	}
 	if len(f) > 2 {
 		if t, err := time.Parse(time.RFC3339Nano, f[2]); err == nil && !t.After(end) {
@@ -195,11 +205,11 @@ func serverEnd(root string, srv Server) (run string, began, end time.Time) {
 		// one did was over by the time this one began. Without its start
 		// there is no telling the note is not of a run beside this one.
 		if began.IsZero() || !began.Before(srv.Started) {
-			return "", time.Time{}, time.Time{}
+			return "", time.Time{}, time.Time{}, false
 		}
-		end = srv.Started
+		end, slow = srv.Started, true
 	}
-	return f[0], began, end
+	return f[0], began, end, slow
 }
 
 // Hold records that cmd must not be started by itself in this pane, for a

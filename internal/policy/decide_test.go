@@ -379,6 +379,30 @@ func TestNeverInsideScripts(t *testing.T) {
 		`A=${B}/x rm -rf build`:                         None,
 		`A=1 B=$(pwd)/x git push`:                       None,
 		`echo A=$(pwd)/x git push`:                      Prefill,
+		// From the review of that: behind a wrapper or a condition.
+		`env PATH=$(pwd)/bin:$PATH git push && npm run dev`:     None,
+		`sudo PATH=${HOME}/bin:$PATH rm -rf build; tail -f log`: None,
+		`if A=$(pwd)/x git push; then npm run dev; fi`:          None,
+		// Braces inside a word are no commands, nor is what follows them.
+		`tail -f logs/{app,db}/open`:         Prefill,
+		`watch ls /srv/{blue,green}/code`:    Prefill,
+		`{ git push; } && npm run dev`:       None,
+		`(cd repo && git push); npm run dev`: None,
+		// A script file's own options and words.
+		`bash bench.sh -c 4 codex`:                    Prefill,
+		`sh ./serve.sh -c conf.yaml open`:             Prefill,
+		`bash -c 'npm run dev' git push`:              Prefill,
+		`bash -o pipefail -c "git push"`:              None,
+		`bash -ceo pipefail "git push"`:               None,
+		`bash --rcfile x -c "git push"`:               None,
+		`su dev -c "git push"`:                        None,
+		`fish -C "git push"`:                          None,
+		`fish -C "echo hi" -c "git push"`:             None,
+		`repeat 3 eval "git push"`:                    None,
+		`coproc eval "git push"`:                      None,
+		`env GIT_PAGER=less git log -pS claude`:       Prefill,
+		`env FOO=1 curl -sS https://example.com/open`: Prefill,
+		`env -u FOO -S "git push"`:                    None,
 		// From the last review: quotes and further substitutions in the
 		// rest of such a word, and a ")" that closes no substitution.
 		`cd ${HOME}"/My Projects/app" && git push && npm run dev`: None,

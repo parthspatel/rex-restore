@@ -186,6 +186,9 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 			}
 			before = fmt.Sprintf("%s.rexkeep-removed.%d", path, n)
 		}
+		if _, err := os.Lstat(before); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%s was changed, but the file as it was could not be kept: no free name beside it (%s exists)", path, before)
+		}
 		// After the file itself: a copy beside a file that did not change
 		// would explain nothing.
 		if err := writeKeepingMode(before, orig, 0o600); err != nil {
