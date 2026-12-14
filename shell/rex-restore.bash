@@ -428,7 +428,7 @@ _rex_restore_unbind() {
 # Whether $1 is printable ASCII only. Asked in the C locale: elsewhere a
 # range such as " -~" may follow the locale's order and leave letters out.
 _rex_restore_plain() {
-  local LC_ALL=C
+  local LC_ALL=C 2>/dev/null # read-only for some: no error shown
   case $1 in *[!\ -~]*) return 1 ;; esac
   return 0
 }

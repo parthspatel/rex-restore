@@ -435,7 +435,16 @@ func TestNeverInsideScripts(t *testing.T) {
 		`watch ls ${HOME} $(dirname $(pwd))/code`:                      Prefill,
 		`watch ls {a,b} ${D:-$(pwd)}/code`:                             Prefill,
 		`sudo "$(dirname $(which git))/git" push`:                      None,
-		`echo "$(git push)"; sleep 5`:                                  None,
+		// What an earlier bracket held is no program of the command.
+		`A=$(pwd) $(dirname $(which git))/git push`:             None,
+		`TOKEN=$(cat t) ${ROOT:-$(pwd)}/bin/git push`:           None,
+		`sudo -u $(whoami) $(dirname $(which git))/git push`:    None,
+		`A=(a b) $(dirname $(which git))/git push`:              None,
+		`case $x in a) $(dirname $(which git))/git push;; esac`: None,
+		`f() { $(dirname $(which git))/git push; }; f`:          None,
+		`(cd x; $(dirname $(which git))/git push)`:              None,
+		`ssh host "$(dirname $(which git))/git push"`:           None,
+		`echo "$(git push)"; sleep 5`:                           None,
 		// ... but where that word is the program, the rest names it.
 		`$(dirname $(which git))/git push origin main`:                   None,
 		`cd app && $(dirname $(which git))/git push`:                     None,

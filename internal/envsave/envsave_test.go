@@ -668,7 +668,20 @@ func TestBareAddresses(t *testing.T) {
 		"http://proxy.corp/|admin:hunter2@db.internal": false,
 		"file:///admin:hunter2@db.internal":            false,
 		":/Secr3t@redis.internal":                      false,
-		"/svc:/Secr3t@db.internal":                     false,
+		// A password that begins with a slash, and a path after the host.
+		":/Xk3+abc@redis.internal/0":   false,
+		"/svc:/Xk3abc@db.internal/app": false,
+		":/pw@10.0.0.5":                false,
+		":/pw@10.0.0.5/0":              false,
+		// Versions in the names of directories.
+		"/opt/homebrew/opt/qt@5:/opt/homebrew/opt/openssl@3": true,
+		"/usr/local/lib:/opt/homebrew/opt/postgresql@16":     true,
+		"/opt/homebrew/opt/python@3.12/bin:/usr/bin":         true,
+		"/usr/bin:/a/node_modules/@scope/pkg/bin":            false, // refused: "@scope" may be a host
+		"/a/node_modules/@scope/pkg/bin:/usr/bin":            true,  // no "@" after the colon
+		// Known and left: a host named as a digest is. No address is.
+		"user:pw@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef": true,
+		"/svc:/Secr3t@db.internal": false,
 		"admin:hunter2@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef.db.internal": false,
 		"/Users/me/Library/Application Support/x/bin:/opt/homebrew/opt/openssl@3/lib":                       true,
 		"https://example.com/a/b?x=1": true,

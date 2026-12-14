@@ -357,6 +357,17 @@ fixed: an argument that begins with a nested substitution is no program, in quot
 (`tail -f $(pwd) $(dirname $(pwd))/open x`); the bash countdown asks for plain ASCII in the C
 locale, where a range does not follow the locale's order.
 
+The review of that fix (7 findings, all confirmed) found that it had opened a hole of its
+own: to see a program before an earlier bracket, the words since the last separator were
+counted, and with them the words inside brackets. `A=$(pwd) $(dirname $(which git))/git push`
+was offered. Each command's own words are now kept apart from what its brackets held; a
+subshell, a group and a case pattern begin a command; the word after an option is taken for
+its value and for no program (`sudo -u root`). In a directory list an `@` now has to begin a
+version (`openssl@3`, `python@3.12/bin`): that lets Homebrew's lists through again and stops
+`:/pw@redis.internal/0`. A scoped package directory after a colon (`node_modules/@scope`) is
+refused with it. A quoted word with a blank of its own is read both ways, as an argument and
+as a line (`ssh host "…"`).
+
 Left as they are, known:
 
 - For state that names no run, a note written in time by another server on the same state

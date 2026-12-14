@@ -274,12 +274,21 @@ func parts(cmdline string) []string {
 	// For each open bracket, whether its word is an argument: a program
 	// stands before it in its command.
 	var argument []bool
-	// Where the current command began in b: after the last real separator.
-	// The breaks that brackets write end no command of the line.
-	hard := 0
+	// For each bracket depth, the words of the command going on there,
+	// its own only: what a bracket in one of its words held is one "X"
+	// in that word. "A=$(pwd) " is an assignment and no program, whatever
+	// ran inside it.
+	own := []string{""}
 	value := false
 	line := []rune(cmdline)
 	for i, c := range line {
+		// What this character adds to the words of its command: itself,
+		// and a blank inside quotes is no end of a word.
+		top := len(own) - 1
+		word := string(c)
+		if (quote != 0 || escaped) && strings.ContainsRune(" \t\n\r", c) {
+			word = "_"
+		}
 		switch {
 		case escaped:
 			escaped = false
@@ -294,20 +303,34 @@ func parts(cmdline string) []string {
 		case c == '(' || c == '{':
 			subst = append(subst, i > 0 && line[i-1] == '$')
 			assign = append(assign, leadingAssignment(b.String()))
-			argument = append(argument, afterProgram(b.String()[hard:]))
+			argument = append(argument, afterProgram(own[top]))
 			// A brace that opens a group has a blank after it; one that
 			// starts a word ("{app,db}/open") is an expansion.
 			glued = append(glued, i > 0 && !strings.ContainsRune(" \t\n\r;|&$(){}", line[i-1]) ||
 				c == '{' && i+1 < len(line) && !strings.ContainsRune(" \t\n\r", line[i+1]))
+			if !subst[len(subst)-1] && !glued[len(glued)-1] {
+				// A subshell, a group, the body of a function: the
+				// words before it are no part of a command after it.
+				own[top] = ""
+			}
+			own, word = append(own, ""), ""
 			c = '\n'
 		case c == ')' || c == '}':
 			was := len(subst) > 0 && subst[len(subst)-1]
-			own := len(assign) > 0 && assign[len(assign)-1]
+			own1 := len(assign) > 0 && assign[len(assign)-1]
 			inWord := len(glued) > 0 && glued[len(glued)-1]
 			arg := len(argument) > 0 && argument[len(argument)-1]
 			if len(subst) > 0 {
 				subst, assign, glued = subst[:len(subst)-1], assign[:len(assign)-1], glued[:len(glued)-1]
 				argument = argument[:len(argument)-1]
+				own = own[:len(own)-1]
+				top, word = len(own)-1, "X"
+				if !was && !inWord {
+					own[top], word = "", ""
+				}
+			} else {
+				// The ")" of a case pattern: a command begins.
+				own[top], word = "", ""
 			}
 			c = '\n'
 			if inWord && i+1 < len(line) && !strings.ContainsRune(" \t\n\r;|&)}", line[i+1]) {
@@ -320,7 +343,7 @@ func parts(cmdline string) []string {
 				// left with the words before it; quotes, separators and
 				// further substitutions in it count as anywhere else.
 				c = ' '
-				value = value || own && len(subst) == 0
+				value = value || own1 && len(subst) == 0
 				// Where nothing stands before it in its command any more
 				// (the inner of "cd $(dirname $(pwd))/code" has just
 				// ended one), a word is put there: the rest of an
@@ -334,12 +357,13 @@ func parts(cmdline string) []string {
 			// The assignment's value ends here; a command follows.
 			value = false
 			c = '\n'
-			hard = b.Len() + 1
+			own[top], word = "", ""
 		case strings.ContainsRune(";|&\n", c):
 			value = false
 			c = '\n'
-			hard = b.Len() + 1
+			own[top], word = "", ""
 		}
+		own[top] += word
 		b.WriteRune(c)
 	}
 	var out []string
@@ -411,21 +435,48 @@ func lastCommand(cmdline string) string {
 
 // afterProgram reports whether the word that text ends in comes after a
 // program in its command: some word before it is no leader, wrapper, option
-// or assignment. text is the command so far, with what earlier brackets in
-// it held.
+// or assignment. text is the command so far, its own words only.
 func afterProgram(text string) bool {
 	f := strings.Fields(text)
-	if len(f) > 0 && !strings.HasSuffix(text, " ") && !strings.HasSuffix(text, "\t") && !strings.HasSuffix(text, "\n") {
+	if len(f) > 0 && !strings.HasSuffix(text, " ") && !strings.HasSuffix(text, "\t") {
 		f = f[:len(f)-1] // the word the bracket stands in
 	}
 	return programIn(f)
 }
 
+// blankOutside reports whether w has a blank outside its brackets: more
+// than one word of its own.
+func blankOutside(w string) bool {
+	depth := 0
+	for _, c := range strings.TrimSpace(w) {
+		switch c {
+		case '(', '{':
+			depth++
+		case ')', '}':
+			depth--
+		case ' ', '\t', '\n':
+			if depth <= 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // programIn reports whether one of the words is a program: no leader,
-// wrapper, option or assignment.
+// wrapper, option or assignment, and not the word after an option, which
+// may be its value ("sudo -u root"). Where that word was the program, none
+// is found, and the next word is read as one: the careful side.
 func programIn(f []string) bool {
+	option := false
 	for _, w := range f {
-		if _, wrapper := wrappers[filepath.Base(w)]; !(wrapper || leaders[w] || isAssignment(w) || strings.HasPrefix(w, "-")) {
+		_, wrapper := wrappers[filepath.Base(w)]
+		switch {
+		case strings.HasPrefix(w, "-"):
+			option = true
+		case option:
+			option = false
+		case !(wrapper || leaders[w] || isAssignment(w)):
 			return true
 		}
 	}
@@ -782,8 +833,13 @@ func scripts(part string) []string {
 			// argument, a word is put before it, so that what is left of
 			// it after a substitution ("$(dirname $(pwd))/code") is not
 			// taken for a program.
+			// A word with a blank in it may be a line for the program
+			// before it ("ssh host '...'"), and is read both ways.
 			inner := substitutions(w)
 			if programIn(f[:i]) {
+				if blankOutside(w) {
+					out = append(out, inner)
+				}
 				inner = "_ " + inner
 			}
 			out = append(out, inner)

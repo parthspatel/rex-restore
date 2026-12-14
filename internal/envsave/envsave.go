@@ -185,6 +185,10 @@ var userinfo = regexp.MustCompile(`://[^/@\s]+@|://[^/@\s]*:[^@\s]*@`)
 // colon that are no part of an address.
 var digests = regexp.MustCompile(`@sha(256:[0-9a-f]{64}|512:[0-9a-f]{128})(["' \t,;]|$)`)
 
+// versions are the "@3.12" that ends the name of a directory. Three numbers
+// at most: four are an address.
+var versions = regexp.MustCompile(`@[0-9]+(\.[0-9]+){0,2}(/|$)`)
+
 // colonThenAt is what user:password@host comes down to: a colon, and an "@"
 // somewhere after it.
 var colonThenAt = regexp.MustCompile(`:[^@]*@`)
@@ -209,10 +213,14 @@ func bareAddress(v string) bool {
 
 // directories reports whether v is a list of directories: every entry
 // between its colons is empty, ".", "..", "~", or begins with "/", "./",
-// "../" or "~/" ("//host" begins no directory), and an entry with an "@"
-// goes on after it as a path does ("/opt/python@3/bin"; "/pw@host" ends as
-// an address does).
+// "../" or "~/" ("//host" begins no directory), and an "@" in an entry
+// begins a version that ends its directory's name ("/opt/python@3.12/bin",
+// "/opt/openssl@3"). Anything else after an "@" may be a host, with a
+// password that begins with a slash before it (":/pw@redis.internal/0").
 func directories(v string) bool {
+	if strings.ContainsAny(v, "\n\r") {
+		return false
+	}
 	for _, d := range strings.Split(v, ":") {
 		switch {
 		case d == "" || d == "." || d == ".." || d == "~":
@@ -223,7 +231,7 @@ func directories(v string) bool {
 		default:
 			return false
 		}
-		if at := strings.LastIndexByte(d, '@'); at >= 0 && !strings.Contains(d[at:], "/") {
+		if strings.Contains(versions.ReplaceAllString(d, "$2"), "@") {
 			return false
 		}
 	}
