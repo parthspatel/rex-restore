@@ -177,3 +177,32 @@ func TestSettleCarriesTheEndStamp(t *testing.T) {
 		t.Error("a stamp from an earlier command was kept")
 	}
 }
+
+// The expanded form of a command travels with it: from "running" to the
+// result, and through "pending" to the restart after.
+func TestExpandedFormIsCarried(t *testing.T) {
+	dir := t.TempDir()
+	first, second, third := run1, run2, run3
+	put(t, dir, "live", "running", "k logs x\nkubectl logs x\n", first)
+
+	res, _ := run(t, dir, second)
+	if res.Running != "k logs x" || res.Expanded != "kubectl logs x" {
+		t.Fatalf("result = %q, %q", res.Running, res.Expanded)
+	}
+	if err := WritePending(dir, res.Running, res.Expanded); err != nil {
+		t.Fatal(err)
+	}
+	// The pane's shell wrote its state for the second run; the user ran nothing.
+	put(t, dir, "live", "cwd", "/tmp\n", second)
+	res, _ = run(t, dir, third)
+	if res.Running != "k logs x" || res.Expanded != "kubectl logs x" || !res.RunningAt.IsZero() {
+		t.Errorf("after a second restart: %q, %q, started %v", res.Running, res.Expanded, res.RunningAt)
+	}
+
+	// A file from an earlier version has one line.
+	old := t.TempDir()
+	put(t, old, "live", "running", "k9s\n", first)
+	if res, _ := run(t, old, second); res.Running != "k9s" || res.Expanded != "" {
+		t.Errorf("one-line file: %q, %q", res.Running, res.Expanded)
+	}
+}

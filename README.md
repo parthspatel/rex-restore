@@ -93,11 +93,25 @@ none kubectl get
 resume nvim
 ```
 
-`auto` matches the words right after the program, so `kubectl -n dev port-forward …` (a flag
-before the subcommand) and a line with quotes are put at the prompt instead of run. A command
-typed through an alias (`k logs -f …`) is matched by the alias name: add `auto k logs`.
+Rules match the program and the words after it. Two things are seen through when matching:
 
-`rexkeep policy -- <command>` prints what a command would get.
+- **Options before the subcommand**, for `kubectl` and `git`: `kubectl -n dev --context x
+  port-forward …` matches `auto kubectl port-forward`, and `git -C repo push` matches
+  `none git push`. An option rexkeep does not know stops this, and the line is put at the
+  prompt. `rexkeep doctor` lists options of your kubectl that are not known.
+- **Aliases** (zsh). The hook records the line as you typed it and as zsh expanded it, and a
+  rule may match either: `k logs -f api` with `alias k=kubectl` runs again like
+  `kubectl logs -f api`, and `gp` with `alias gp='git push'` is never offered again. `none`
+  and `resume` win whichever form they match. What is put at the prompt or run is always the
+  line you typed.
+
+A command that runs again because of what its alias stood for is checked once more in the new
+shell: if the alias is gone or now expands to something else, the line is put at the prompt
+with a note and not run. Shell functions are not looked into: for a function `kl`, add a rule
+`auto kl`.
+
+`rexkeep policy -- <command>` prints what a command would get;
+`rexkeep policy --expanded '<expanded>' -- <command>` does so for an aliased line.
 
 ## Agents
 
@@ -123,7 +137,7 @@ transcript.
 | `rexkeep doctor` | Checks the setup; changes nothing |
 | `rexkeep snap [BLOCK]` | Saves one pane now (the hook runs this at every prompt) |
 | `rexkeep daemon` | Saves panes with a running command; runs until stopped |
-| `rexkeep policy -- CMD` | Prints the class and command a restore would use |
+| `rexkeep policy [--expanded TEXT] -- CMD` | Prints the class and command a restore would use |
 | `rexkeep install` / `uninstall` | Sets up or removes the hooks and the daemon |
 | `rexkeep hook zsh\|bash` | Prints the hook |
 

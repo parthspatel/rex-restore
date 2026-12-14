@@ -36,7 +36,8 @@ const usage = `usage: rexkeep <command>
   daemon         keep panes with a running command saved; runs until stopped
   replay [BLOCK] print what an earlier server run saved (the shell hook runs this)
   status         show what is saved for each pane
-  policy CMD     print what a restore does with CMD: a class, then the command
+  policy [--expanded TEXT] CMD
+                 print what a restore does with CMD: a class, then the command
   doctor         check the setup and say what is wrong
   install        install the shell hooks and the background daemon
   uninstall      remove them; --purge also deletes saved state
@@ -196,9 +197,12 @@ func policyFile() string {
 }
 
 // decide returns what a restore does with a command that was running:
-// "prefill", "auto" or "none", and the command to do it with.
-func decide(cmdline string) (action, command string) {
-	cmdline = strings.TrimSpace(cmdline)
+// "prefill", "auto", "attach" or "none", and the command to do it with.
+// cmdline is the line as typed and expanded the same line after alias
+// expansion, if known. expect is not empty when the decision to run rests on
+// that expansion: the shell must check the alias still expands to it.
+func decide(cmdline, expanded string) (action, command, expect string) {
+	cmdline, expanded = strings.TrimSpace(cmdline), strings.TrimSpace(expanded)
 	var user []policy.Rule
 	broken := false
 	f, err := os.Open(policyFile())
@@ -211,7 +215,7 @@ func decide(cmdline string) (action, command string) {
 		fmt.Fprintf(os.Stderr, "rexkeep: %s: %v\n", policyFile(), err)
 		user, broken = nil, true
 	}
-	class := policy.Classify(cmdline, user)
+	class, byExpanded := policy.Decide(cmdline, expanded, user)
 	// With a rules file that cannot be read, the user's own "prefill" and
 	// "none" lines are unknown. Nothing may run by itself then.
 	if broken && (class == policy.Auto || class == policy.Reattach) {
@@ -219,26 +223,42 @@ func decide(cmdline string) (action, command string) {
 	}
 	switch class {
 	case policy.Prefill:
-		return "prefill", cmdline
+		return "prefill", cmdline, ""
 	case policy.Auto:
-		return "auto", cmdline
-	case policy.Reattach:
-		if attach, ok := policy.Attach(cmdline, sessionExists); ok {
-			return "attach", attach
+		if byExpanded {
+			expect = expanded
 		}
-		return "prefill", cmdline
+		return "auto", cmdline, expect
+	case policy.Reattach:
+		// What runs here is an attach command built from the session's
+		// name, not the alias, so there is nothing to check again.
+		for _, form := range []string{cmdline, expanded} {
+			if attach, ok := policy.Attach(form, sessionExists); ok {
+				return "attach", attach, ""
+			}
+		}
+		return "prefill", cmdline, ""
 	}
-	return "none", ""
+	return "none", "", ""
 }
 
-// runPolicy prints the decision for a command, on two lines.
+// runPolicy prints the decision for a command, on two lines. With
+// "--expanded TEXT" before the command, TEXT is taken as the command after
+// alias expansion, and a third line says what the shell would check.
 func runPolicy(args []string) error {
+	expanded := ""
+	if len(args) > 1 && args[0] == "--expanded" {
+		expanded, args = args[1], args[2:]
+	}
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
 	}
-	action, out := decide(strings.Join(args, " "))
+	action, out, expect := decide(strings.Join(args, " "), expanded)
 	fmt.Println(action)
 	fmt.Println(out)
+	if expect != "" {
+		fmt.Println("if the alias still expands to: " + expect)
+	}
 	return nil
 }
 
@@ -306,9 +326,9 @@ func runReplay(args []string) error {
 		guard.MinUptime = time.Duration(s) * time.Second
 	}
 	starts := replay.NoteStart(root, srv, guard.Window)
-	action, cmd := "none", ""
+	action, cmd, expect := "none", "", ""
 	if res.Running != "" && !strings.ContainsAny(res.Running, "\t\n\r") {
-		action, cmd = decide(res.Running)
+		action, cmd, expect = decide(res.Running, res.Expanded)
 	}
 	if action == "none" || cmd == "" || strings.ContainsAny(cmd, "\t\n\r") {
 		replay.Forget(dir)
@@ -316,14 +336,19 @@ func runReplay(args []string) error {
 	}
 	if action == "auto" || action == "attach" {
 		if ok, why := guard.Allow(dir, res, srv, starts); !ok {
-			action, cmd = "prefill", res.Running
+			action, cmd, expect = "prefill", res.Running, ""
 			fmt.Printf("note\t%s\n", why)
 		}
 	}
 	// Remembered until the user runs or replaces it, so that a second restart
 	// before then offers it again.
-	if err := state.WriteAtomic(filepath.Join(dir, "pending"), []byte(res.Running+"\n")); err != nil {
+	if err := replay.WritePending(dir, res.Running, res.Expanded); err != nil {
 		return err
+	}
+	if expect != "" && !strings.ContainsAny(expect, "\t\n\r") {
+		fmt.Printf("expect\t%s\n", expect)
+	} else if expect != "" {
+		action = "prefill"
 	}
 	fmt.Printf("%s\t%s\n", action, cmd)
 	return nil
@@ -471,11 +496,23 @@ func doctor() error {
 	} else {
 		fmt.Println("info  not inside a Rex pane; pane checks skipped")
 	}
-	if p := policyFile(); true {
-		if f, err := os.Open(p); err == nil {
-			_, perr := policy.Parse(f)
-			f.Close()
-			ok(perr == nil, "policy file", fmt.Sprintf("%s %v", p, errText(perr)))
+	p := policyFile()
+	if f, err := os.Open(p); err == nil {
+		_, perr := policy.Parse(f)
+		f.Close()
+		ok(perr == nil, "policy file", fmt.Sprintf("%s %v", p, errText(perr)))
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		ok(false, "policy file", fmt.Sprintf("%s %v; nothing runs by itself until it can be read", p, err))
+	}
+	// Asks the kubectl binary for its option list. This does not contact a
+	// cluster.
+	if kubectl, err := exec.LookPath("kubectl"); err == nil {
+		kctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		out, err := exec.CommandContext(kctx, kubectl, "options").Output()
+		cancel()
+		if err == nil {
+			missing := policy.MissingGlobals("kubectl", string(out))
+			ok(len(missing) == 0, "kubectl options known", "options before the subcommand that rexkeep does not know make a line a prefill: "+strings.Join(missing, " "))
 		}
 	}
 	return nil

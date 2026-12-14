@@ -58,6 +58,23 @@ _rexkeep_put() {
   zf_mv -f -- "$live/.$1.$$" "$live/$1" 2>/dev/null
 }
 
+# Set REPLY to a command line as it reads after alias expansion, with single
+# spaces between words, or to nothing if the shell cannot say. Nothing is
+# run: giving a function a body makes zsh parse the text, which is where
+# aliases are expanded, and reading the body back gives the result. It is the
+# same text preexec receives as its third argument.
+_rexkeep_expand() {
+  REPLY=
+  [[ -o aliases ]] || { REPLY=${(j: :)${=1}}; return 0 }
+  emulate -L zsh
+  setopt aliases
+  local body
+  { functions[_rexkeep_expanded]=$1 } 2>/dev/null || return 0
+  body=${functions[_rexkeep_expanded]-}
+  unfunction _rexkeep_expanded 2>/dev/null
+  REPLY=${(j: :)${=body}}
+}
+
 # Put a command at the first prompt, and run it if the policy said so.
 #
 # This happens in the line editor, once it starts, and only if nothing has
@@ -71,8 +88,9 @@ _rexkeep_line_init() {
   emulate -L zsh
   add-zle-hook-widget -d line-init _rexkeep_line_init
   local cmd=${_rexkeep_cmd-} run=${_rexkeep_run-0} note=${_rexkeep_note-} key wait intr=0
+  local expect=${_rexkeep_expect-} REPLY
   local -i foreign=${_rexkeep_foreign--1}
-  unset _rexkeep_cmd _rexkeep_run _rexkeep_note _rexkeep_foreign
+  unset _rexkeep_cmd _rexkeep_run _rexkeep_note _rexkeep_foreign _rexkeep_expect
   [[ -n $cmd ]] || return 0
   if (( foreign >= 0 )); then
     # A command ran before the line editor first started: Rex resumed a
@@ -92,6 +110,15 @@ _rexkeep_line_init() {
   fi
   BUFFER=$cmd
   CURSOR=$#BUFFER
+  if [[ $run != 0 && -n $expect ]]; then
+    # The command is to run because of what its alias stood for when it was
+    # recorded. If the alias is gone or stands for something else in this
+    # shell, the line would do something else: show it and leave it.
+    _rexkeep_expand "$cmd"
+    if [[ $REPLY != "${(j: :)${=expect}}" ]]; then
+      run=0 note="not started: the alias in this line has changed"
+    fi
+  fi
   if [[ $run == 0 ]]; then
     [[ -n $note ]] && zle -M "rexkeep: $note"
     return 0
@@ -143,6 +170,7 @@ _rexkeep_replay() {
       auto$'\t'*)    typeset -g _rexkeep_cmd="${line#*$'\t'}" _rexkeep_run=1 ;;
       attach$'\t'*)  typeset -g _rexkeep_cmd="${line#*$'\t'}" _rexkeep_run=attach ;;
       note$'\t'*)    typeset -g _rexkeep_note="${line#*$'\t'}" ;;
+      expect$'\t'*)  typeset -g _rexkeep_expect="${line#*$'\t'}" ;;
     esac
   done
   return 0
@@ -181,8 +209,15 @@ _rexkeep_preexec() {
     zf_rm -f -- "$_rexkeep_dir/pending" 2>/dev/null
   fi
   [[ $1 == ' '* || $1 == *$'\n'* ]] && return 0
-  _rexkeep_put last_cmd "$1"
-  _rexkeep_put running "$1"
+  # Line 1 is the command as typed, which is what is offered again. Line 2
+  # is the same after alias expansion, which is what the rules are matched
+  # against as well. ($2 is cut short for long lines; $3 is complete, with
+  # one command of a list per line.)
+  local text="$1" full="${3-}"
+  full=${full//$'\n'/; }
+  [[ -n $full && $full != "$1" ]] && text+=$'\n'$full
+  _rexkeep_put last_cmd "$text"
+  _rexkeep_put running "$text"
 }
 
 # Each time a command finishes: note the directory, and save the screen.

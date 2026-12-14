@@ -25,7 +25,7 @@ func TestClassifyBuiltin(t *testing.T) {
 		"kubectl logs -f deploy/api":              Auto,
 		"kubectl port-forward svc/api 8080":       Auto,
 		"kubectl exec -it pod -- sh":              Prefill,
-		"kubectl -n dev port-forward svc/api 80":  Prefill,
+		"kubectl -n dev port-forward svc/api 80":  Auto,
 		"stern api":                               Auto,
 		"stern \"api-.*\"":                        Prefill,
 		"cd app && k9s":                           Prefill,

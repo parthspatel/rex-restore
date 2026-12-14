@@ -12,13 +12,26 @@ zsh=${commands[zsh]:-/bin/zsh}
 work=$(mktemp -d /tmp/rk-zpty-XXXXXX) || exit 2
 trap 'rm -rf $work' EXIT
 
-# Only the two functions under test, without the rest of the hook.
-{
-  print -r -- 'unset HISTFILE; autoload -Uz add-zsh-hook'
-  sed -n '/^_rexkeep_line_init() {/,/^}/p; /^_rexkeep_arm() {/,/^}/p' $hook
-  print -r -- '_rexkeep_cmd='\''echo RAN-$((40+2)) end'\'' _rexkeep_run=1'
-  print -r -- 'add-zsh-hook precmd _rexkeep_arm'
-} > $work/driver.zsh
+# Only the functions under test, without the rest of the hook.
+# driver NAME LINE...: a startup file that sets up the command to restore.
+driver() {
+  local name=$1; shift
+  {
+    print -r -- 'unset HISTFILE; autoload -Uz add-zsh-hook'
+    sed -n '/^_rexkeep_expand() {/,/^}/p; /^_rexkeep_line_init() {/,/^}/p; /^_rexkeep_arm() {/,/^}/p' $hook
+    print -rl -- "$@"
+    print -r -- 'add-zsh-hook precmd _rexkeep_arm'
+  } > $work/$name.zsh
+}
+driver driver '_rexkeep_cmd='\''echo RAN-$((40+2)) end'\'' _rexkeep_run=1'
+# A command that runs because of what its alias stood for.
+driver same 'alias rr='\''echo RAN-$((40+2))'\' \
+  '_rexkeep_cmd='\''rr end'\'' _rexkeep_run=1 _rexkeep_expect='\''echo RAN-$((40+2)) end'\'
+driver changed 'alias rr='\''echo RAN-$((40+2)) --force'\' \
+  '_rexkeep_cmd='\''rr end'\'' _rexkeep_run=1 _rexkeep_expect='\''echo RAN-$((40+2)) end'\'
+driver gone '_rexkeep_cmd='\''rr end'\'' _rexkeep_run=1 _rexkeep_expect='\''echo RAN-$((40+2)) end'\'
+driver global 'alias rr='\''echo RAN-$((40+2))'\' 'alias -g end='\''end; echo MORE'\' \
+  '_rexkeep_cmd='\''rr end'\'' _rexkeep_run=1 _rexkeep_expect='\''echo RAN-$((40+2)) end'\'
 
 typeset -g out
 fails=0
@@ -35,12 +48,12 @@ ran() { [[ $out == *$'RAN-42 end\r'* ]] }
 check() { # name, condition result, description
   if (( $2 )); then print -r -- "ok    $1: $3"; else print -r -- "FAIL  $1: $3"; (( fails++ )); fi
 }
-start() { # delay setting ("" for the default)
+start() { # delay setting ("" for the default), driver name (optional)
   out=
   # zpty joins its arguments into one command line, so quote what may hold a
   # space, and do not pass the caller's PATH at all.
   zpty -b z "env -i HOME=/nonexistent TERM=xterm-256color PATH=/usr/bin:/bin ${1:+REXKEEP_AUTO_DELAY=${(q)1}} ${(q)zsh} -f -i"
-  zpty -w z "PS1='P> '; source $work/driver.zsh"
+  zpty -w z "PS1='P> '; source $work/${2:-driver}.zsh"
 }
 stop() { zpty -d z 2>/dev/null }
 
@@ -72,5 +85,14 @@ check zero $(( a == 0 )) "a delay of 0 runs at once"
 
 start abc; collect 1.2; ran; a=$?; collect 2.3; ran; b=$?; stop
 check typo $(( a != 0 && b == 0 )) "a delay that is not a number still waits"
+
+start 0 same; collect 1.0; ran; a=$?; stop
+check alias-same $(( a == 0 )) "an alias that expands as recorded runs"
+
+for name in changed gone global; do
+  start 0 $name; collect 1.5; [[ $out == *RAN-42* ]]; a=$?
+  [[ $out == *$'rr end\r\r\nrexkeep: not started: the alias in this line has changed'* ]]; b=$?; stop
+  check alias-$name $(( a != 0 && b == 0 )) "an alias that is $name leaves the command at the prompt"
+done
 
 exit $(( fails > 0 ))

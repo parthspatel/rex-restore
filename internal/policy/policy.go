@@ -157,17 +157,53 @@ func isAssignment(w string) bool {
 	return true
 }
 
-// Classify returns the class for cmdline. User rules win over built-in ones;
-// within a set, the rule with the most words wins.
+// Classify returns the class for a command of which only the typed form is
+// known. See Decide.
 func Classify(cmdline string, user []Rule) Class {
-	c := classify(cmdline, user)
-	// Auto and Reattach run something without asking, and what runs is the
-	// whole line. That is only acceptable when the whole line is the one
-	// command the rule names.
-	if (c == Auto || c == Reattach) && !Simple(cmdline) {
-		return Prefill
-	}
+	c, _ := Decide(cmdline, "", user)
 	return c
+}
+
+// Decide returns the class for a command. typed is the line as the user
+// entered it; expanded is the same line after the shell expanded its aliases,
+// or empty when that is not known. byExpanded reports that only the expanded
+// form matched a rule, so the class holds only while the alias still means
+// what it meant.
+//
+// User rules win over built-in ones; within a set, the rule with the most
+// words wins. A rule that says "none" or "resume" wins for either form: an
+// alias must not hide "git push" from its rule, and a program must not hide
+// behind the name of a harmless one. Otherwise the typed form decides if a
+// rule matches it, and the expanded form if not.
+func Decide(typed, expanded string, user []Rule) (class Class, byExpanded bool) {
+	typed, expanded = strings.TrimSpace(typed), strings.TrimSpace(expanded)
+	if expanded == typed {
+		expanded = ""
+	}
+	ct, mt := classify(typed, user)
+	ce, me := Default, false
+	if expanded != "" {
+		ce, me = classify(expanded, user)
+	}
+	switch {
+	case ct == None || ct == Resume:
+		return ct, false
+	case ce == None || ce == Resume:
+		return ce, false
+	case mt:
+		class = ct
+	case me:
+		class, byExpanded = ce, true
+	default:
+		return Default, false
+	}
+	// Auto and Reattach run something without asking, and what runs is the
+	// whole line. That is only acceptable when the whole line, in both
+	// forms, is the one command the rule names.
+	if (class == Auto || class == Reattach) && !(Simple(typed) && (expanded == "" || Simple(expanded))) {
+		return Prefill, false
+	}
+	return class, byExpanded
 }
 
 // Simple reports whether cmdline is a single plain command: no lists, pipes,
@@ -181,10 +217,12 @@ func Simple(cmdline string) bool {
 	return !keywords[first]
 }
 
-func classify(cmdline string, user []Rule) Class {
-	words := Words(cmdline)
+// classify returns the class the rules give cmdline, and whether a rule
+// matched. An empty line has class None.
+func classify(cmdline string, user []Rule) (Class, bool) {
+	words := normalize(Words(cmdline))
 	if len(words) == 0 {
-		return None
+		return None, false
 	}
 	for _, set := range [][]Rule{user, Builtin} {
 		best := -1
@@ -195,10 +233,10 @@ func classify(cmdline string, user []Rule) Class {
 			}
 		}
 		if best >= 0 {
-			return class
+			return class, true
 		}
 	}
-	return Default
+	return Default, false
 }
 
 func hasPrefix(words, prefix []string) bool {

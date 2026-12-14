@@ -40,7 +40,10 @@ type Result struct {
 	// Running is the command to offer again: the one that was running when
 	// the server stopped, or one offered at an earlier start that the user
 	// has neither run nor replaced since.
-	Running   string
+	Running string
+	// Expanded is Running after the shell expanded its aliases, or empty
+	// when that was not recorded.
+	Expanded  string
 	RunningAt time.Time // when that command started; zero if it never ran
 	EndedAt   time.Time // when the pane lost its terminal; zero if unknown
 }
@@ -183,13 +186,13 @@ func Run(blockDir string, srv Server, out io.Writer) (Result, error) {
 			res.Cwd = dir
 		}
 	}
-	if res.Running = readLine(filepath.Join(restored, "running")); res.Running != "" {
+	if res.Running, res.Expanded = readCommand(filepath.Join(restored, "running")); res.Running != "" {
 		res.RunningAt = modTime(filepath.Join(restored, "running"))
 		res.EndedAt = modTime(filepath.Join(restored, "ended"))
 	} else {
 		// Offered at an earlier start and never run: without this, a command
 		// the user had not got round to would vanish at the next restart.
-		res.Running = readLine(filepath.Join(blockDir, "pending"))
+		res.Running, res.Expanded = readCommand(filepath.Join(blockDir, "pending"))
 	}
 	return res, nil
 }
@@ -222,6 +225,29 @@ func exists(path string) bool {
 func nonEmpty(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && st.Size() > 0
+}
+
+// readCommand reads a recorded command: the line as typed and, on a second
+// line, the same after alias expansion. Files written by an earlier version
+// have one line.
+func readCommand(path string) (typed, expanded string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", ""
+	}
+	typed, rest, _ := strings.Cut(string(data), "\n")
+	expanded, _, _ = strings.Cut(rest, "\n")
+	return typed, expanded
+}
+
+// WritePending records the command offered to the user, in the same two-line
+// form, until the user runs or replaces it.
+func WritePending(blockDir, typed, expanded string) error {
+	text := typed + "\n"
+	if expanded != "" && expanded != typed {
+		text += expanded + "\n"
+	}
+	return writeFile(filepath.Join(blockDir, "pending"), []byte(text))
 }
 
 func readLine(path string) string {

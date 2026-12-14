@@ -294,3 +294,43 @@ func TestStandsBackWhenRexResumes(t *testing.T) {
 		t.Errorf("something was put at the prompt: %q", line)
 	}
 }
+
+// TestAliases: a command typed through an alias is matched by what the alias
+// stood for, and runs by itself only while the alias still stands for it.
+func TestAliases(t *testing.T) {
+	h := newHarness(t)
+	h.write("rc-extra.zsh", "export REXKEEP_MIN_UPTIME=2 REXKEEP_AUTO_DELAY=1\nalias eb='e2e-auto'\n")
+	h.start()
+	h.startDaemon()
+	kept := h.newPane("kept", "zdot")
+	gone := h.newPane("gone", "zdot")
+	kept.run("eb y")
+	gone.run("alias ea='e2e-auto'") // for this shell only
+	gone.waitPrompt()
+	gone.run("ea z")
+	kept.waitProgram("sleep")
+	gone.waitProgram("sleep")
+	h.waitFor("the first runs to be noted", 10*time.Second, func() bool { return len(h.ranLog()) == 2 })
+	if data, _ := os.ReadFile(filepath.Join(kept.dir(), "live", "running")); string(data) != "eb y\ne2e-auto y\n" {
+		t.Fatalf("recorded command = %q", data)
+	}
+	time.Sleep(3 * time.Second) // outlive REXKEEP_MIN_UPTIME
+
+	h.crash()
+	h.start()
+
+	h.waitFor("the command behind a lasting alias to run again", 20*time.Second, func() bool {
+		return count(h.ranLog(), "e2e-auto_y") == 2
+	})
+	gone.waitPrompt()
+	h.waitFor("the other command to be at the prompt", 15*time.Second, func() bool {
+		return strings.HasPrefix(strings.TrimSpace(gone.lastLine()), strings.TrimSpace(prompt)+" ea z")
+	})
+	if !strings.Contains(gone.screen(), "the alias in this line has changed") {
+		t.Errorf("no reason shown:\n%s", tail(gone.screen()))
+	}
+	time.Sleep(3 * time.Second)
+	if n := count(h.ranLog(), "e2e-auto_z"); n != 1 {
+		t.Errorf("a command whose alias is gone ran %d times, want 1", n)
+	}
+}
