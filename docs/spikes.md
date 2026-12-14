@@ -357,16 +357,22 @@ fixed: an argument that begins with a nested substitution is no program, in quot
 (`tail -f $(pwd) $(dirname $(pwd))/open x`); the bash countdown asks for plain ASCII in the C
 locale, where a range does not follow the locale's order.
 
-The review of that fix (7 findings, all confirmed) found that it had opened a hole of its
-own: to see a program before an earlier bracket, the words since the last separator were
-counted, and with them the words inside brackets. `A=$(pwd) $(dirname $(which git))/git push`
-was offered. Each command's own words are now kept apart from what its brackets held; a
-subshell, a group and a case pattern begin a command; the word after an option is taken for
-its value and for no program (`sudo -u root`). In a directory list an `@` now has to begin a
-version (`openssl@3`, `python@3.12/bin`): that lets Homebrew's lists through again and stops
-`:/pw@redis.internal/0`. A scoped package directory after a colon (`node_modules/@scope`) is
-refused with it. A quoted word with a blank of its own is read both ways, as an argument and
-as a line (`ssh host "…"`).
+Two more reviews of that fix found that each way of looking for "a program before this
+word" opened something: words inside earlier brackets counted (`A=$(pwd) $(dirname $(which
+git))/git push` was offered), then a bracket's placeholder, a line continuation, `timeout 5`,
+`$SUDO`. The rule is now a narrow one. Each command's own words are kept apart from what its
+brackets held, and a word is an argument only where its command begins, after leaders and
+assignments, with a program that is written out and is no wrapper: `tail -f $(pwd)
+$(dirname $(pwd))/open` is offered, and behind `sudo -n`, `caffeinate -i`, `timeout 5`,
+`$SUDO`, a quote, a redirection or a continuation the next word is read as a possible
+program. A subshell, a group and a case pattern begin a command. A quoted word with a
+substitution in it is read as a line of its own again. Decisions were compared with the
+commit before on some sixty lines: nothing that was refused there is offered, but for
+arguments after an earlier bracket.
+
+In a directory list an `@` now has to stand in a later part of a path than the first:
+`/opt/homebrew/opt/openssl@3`, `~/.kube/admin@prod.yaml` and Go's `bar@v1.2.3` pass, and
+`:/pw@redis.internal/0` does not.
 
 Left as they are, known:
 
@@ -394,6 +400,16 @@ Left as they are, known:
   pane whose hook was just installed needs something the older shell did not leave.
 - A hook file from before `REXRESTORE_FRESH` with a newer binary: the same. The hook and the
   binary are installed together.
+- A harmless line whose argument holds a nested substitution is not offered where it stands
+  behind a wrapper or in quotes (`caffeinate -i tail -f ${LOG:-${HOME}}/open`,
+  `tail -f "$(dirname $(pwd))/code"`) and what is left of the word ends in a name that is
+  never offered.
+- An address without a scheme, with an empty or path-like user and a password that begins
+  with a slash and holds another (`/svc:/ab/cd@db.internal`), passes as a list of
+  directories. So does `user:pw@sha256:` with 64 hex digits after it.
+- `docker://registry:5000/org/app@sha256:…` is refused: a scheme, a port and an `@`.
+- bash 3.2 with a read-only `LC_ALL` takes every command for a wide one (the countdown is
+  not shown on 3.2).
 - `time repeat 3 git push`: the command behind `repeat` is found only where `repeat` starts
   the command.
 - A refused connection is taken for a server that is gone; a live server with a full accept

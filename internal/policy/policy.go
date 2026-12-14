@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -283,11 +284,12 @@ func parts(cmdline string) []string {
 	line := []rune(cmdline)
 	for i, c := range line {
 		// What this character adds to the words of its command: itself,
-		// and a blank inside quotes is no end of a word.
+		// and a blank inside quotes or after a backslash ends no word (a
+		// backslash stands for it: the word is then no plain name).
 		top := len(own) - 1
 		word := string(c)
 		if (quote != 0 || escaped) && strings.ContainsRune(" \t\n\r", c) {
-			word = "_"
+			word = "\\"
 		}
 		switch {
 		case escaped:
@@ -433,54 +435,36 @@ func lastCommand(cmdline string) string {
 	return strings.TrimSpace(line[start:])
 }
 
-// afterProgram reports whether the word that text ends in comes after a
-// program in its command: some word before it is no leader, wrapper, option
-// or assignment. text is the command so far, its own words only.
+// afterProgram reports whether the word that text ends in is known to be
+// an argument. text is the command so far, its own words only.
 func afterProgram(text string) bool {
 	f := strings.Fields(text)
 	if len(f) > 0 && !strings.HasSuffix(text, " ") && !strings.HasSuffix(text, "\t") {
 		f = f[:len(f)-1] // the word the bracket stands in
 	}
-	return programIn(f)
+	return plainProgramFirst(f)
 }
 
-// blankOutside reports whether w has a blank outside its brackets: more
-// than one word of its own.
-func blankOutside(w string) bool {
-	depth := 0
-	for _, c := range strings.TrimSpace(w) {
-		switch c {
-		case '(', '{':
-			depth++
-		case ')', '}':
-			depth--
-		case ' ', '\t', '\n':
-			if depth <= 0 {
-				return true
-			}
-		}
-	}
-	return false
-}
+// plainName is a program written out: no quote, backslash, expansion or
+// redirection in it.
+var plainName = regexp.MustCompile(`^[A-Za-z0-9_.+/][A-Za-z0-9_.+/-]*$`)
 
-// programIn reports whether one of the words is a program: no leader,
-// wrapper, option or assignment, and not the word after an option, which
-// may be its value ("sudo -u root"). Where that word was the program, none
-// is found, and the next word is read as one: the careful side.
-func programIn(f []string) bool {
-	option := false
-	for _, w := range f {
-		_, wrapper := wrappers[filepath.Base(w)]
-		switch {
-		case strings.HasPrefix(w, "-"):
-			option = true
-		case option:
-			option = false
-		case !(wrapper || leaders[w] || isAssignment(w)):
-			return true
-		}
+// plainProgramFirst reports whether the words begin with a program that is
+// written out and runs no other: after leaders and assignments, the first
+// word is a plain name and no wrapper or keyword. Only then are the words
+// after it known to be its arguments. Everything else is left in doubt, and
+// the next word is read as a possible program: behind "sudo -n", "timeout
+// 5", "$SUDO", a line continuation or a redirection stands a program this
+// function does not try to find.
+func plainProgramFirst(f []string) bool {
+	for len(f) > 0 && (leaders[f[0]] || isAssignment(f[0])) {
+		f = f[1:]
 	}
-	return false
+	if len(f) == 0 || !plainName.MatchString(f[0]) {
+		return false
+	}
+	_, wrapper := wrappers[filepath.Base(f[0])]
+	return !wrapper && !keywords[f[0]] && f[0] != "coproc"
 }
 
 // leadingAssignment reports whether the word that text ends in is an
@@ -829,20 +813,7 @@ func scripts(part string) []string {
 			evals = !sure // an "eval" further on is an argument of this one
 		}
 		if strings.Contains(w, "$(") || strings.Contains(w, "`") {
-			// Looked at as a line of its own. Where the word is an
-			// argument, a word is put before it, so that what is left of
-			// it after a substitution ("$(dirname $(pwd))/code") is not
-			// taken for a program.
-			// A word with a blank in it may be a line for the program
-			// before it ("ssh host '...'"), and is read both ways.
-			inner := substitutions(w)
-			if programIn(f[:i]) {
-				if blankOutside(w) {
-					out = append(out, inner)
-				}
-				inner = "_ " + inner
-			}
-			out = append(out, inner)
+			out = append(out, substitutions(w))
 		}
 		// "SHELL=/bin/bash" names no shell that runs here.
 		if isAssignment(w) {

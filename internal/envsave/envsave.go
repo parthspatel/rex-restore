@@ -185,10 +185,6 @@ var userinfo = regexp.MustCompile(`://[^/@\s]+@|://[^/@\s]*:[^@\s]*@`)
 // colon that are no part of an address.
 var digests = regexp.MustCompile(`@sha(256:[0-9a-f]{64}|512:[0-9a-f]{128})(["' \t,;]|$)`)
 
-// versions are the "@3.12" that ends the name of a directory. Three numbers
-// at most: four are an address.
-var versions = regexp.MustCompile(`@[0-9]+(\.[0-9]+){0,2}(/|$)`)
-
 // colonThenAt is what user:password@host comes down to: a colon, and an "@"
 // somewhere after it.
 var colonThenAt = regexp.MustCompile(`:[^@]*@`)
@@ -214,24 +210,29 @@ func bareAddress(v string) bool {
 // directories reports whether v is a list of directories: every entry
 // between its colons is empty, ".", "..", "~", or begins with "/", "./",
 // "../" or "~/" ("//host" begins no directory), and an "@" in an entry
-// begins a version that ends its directory's name ("/opt/python@3.12/bin",
-// "/opt/openssl@3"). Anything else after an "@" may be a host, with a
-// password that begins with a slash before it (":/pw@redis.internal/0").
+// stands in a later part of its path than the first
+// ("/opt/homebrew/opt/openssl@3", "/home/me/.kube/admin@prod.yaml"). An "@"
+// in the first part may end a password that begins with a slash
+// (":/pw@redis.internal/0"). One with a second slash in it passes.
 func directories(v string) bool {
 	if strings.ContainsAny(v, "\n\r") {
 		return false
 	}
 	for _, d := range strings.Split(v, ":") {
-		switch {
-		case d == "" || d == "." || d == ".." || d == "~":
+		if d == "" || d == "." || d == ".." || d == "~" {
 			continue
-		case strings.HasPrefix(d, "//"):
-			return false
-		case strings.HasPrefix(d, "/") || strings.HasPrefix(d, "./") || strings.HasPrefix(d, "../") || strings.HasPrefix(d, "~/"):
-		default:
+		}
+		rest := ""
+		for _, p := range []string{"/", "./", "../", "~/"} {
+			if strings.HasPrefix(d, p) {
+				rest = d[len(p):]
+				break
+			}
+		}
+		if rest == "" || strings.HasPrefix(d, "//") {
 			return false
 		}
-		if strings.Contains(versions.ReplaceAllString(d, "$2"), "@") {
+		if at := strings.IndexByte(rest, '@'); at >= 0 && !strings.Contains(rest[:at], "/") {
 			return false
 		}
 	}

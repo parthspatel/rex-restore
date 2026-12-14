@@ -674,11 +674,17 @@ func TestBareAddresses(t *testing.T) {
 		":/pw@10.0.0.5":                false,
 		":/pw@10.0.0.5/0":              false,
 		// Versions in the names of directories.
-		"/opt/homebrew/opt/qt@5:/opt/homebrew/opt/openssl@3": true,
-		"/usr/local/lib:/opt/homebrew/opt/postgresql@16":     true,
-		"/opt/homebrew/opt/python@3.12/bin:/usr/bin":         true,
-		"/usr/bin:/a/node_modules/@scope/pkg/bin":            false, // refused: "@scope" may be a host
-		"/a/node_modules/@scope/pkg/bin:/usr/bin":            true,  // no "@" after the colon
+		"/opt/homebrew/opt/qt@5:/opt/homebrew/opt/openssl@3":            true,
+		"/usr/local/lib:/opt/homebrew/opt/postgresql@16":                true,
+		"/opt/homebrew/opt/python@3.12/bin:/usr/bin":                    true,
+		"/home/me/.kube/config:/home/me/.kube/admin@prod.yaml":          true,
+		"/Users/me@corp.com/.kube/config:/Users/me@corp.com/.kube/prod": true,
+		"/a:/go/pkg/mod/github.com/foo/bar@v1.2.3":                      true,
+		"/a:/opt/python@3.13t/bin":                                      true,
+		"/usr/bin:/qt@5/bin":                                            false, // "@" in the first part of a path: refused
+		"/svc:/ab/cd@db.internal":                                       true,  // known and left: a second slash in such a password
+		"/usr/bin:/a/node_modules/@scope/pkg/bin":                       true,
+		"/a/node_modules/@scope/pkg/bin:/usr/bin":                       true, // no "@" after the colon
 		// Known and left: a host named as a digest is. No address is.
 		"user:pw@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef": true,
 		"/svc:/Secr3t@db.internal": false,
