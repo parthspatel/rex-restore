@@ -132,8 +132,25 @@ func Words(cmdline string) []string {
 // had an option this package does not know: the option may take a value, in
 // which case the word taken for the program is not the program.
 func words(command string) (out []string, sure bool) {
+	out, _, sure = peel(command)
+	return out, sure
+}
+
+// peel is words, and also returns the command as it reads from each wrapper
+// on: the wrapper's name, then what follows its options. For
+// "time sudo -E kubefwd svc" that is "time sudo -E kubefwd svc" and
+// "sudo kubefwd svc". A rule of the user's that names a wrapper is matched
+// against these.
+func peel(command string) (out []string, wrapped [][]string, sure bool) {
 	fields := fields(command)
 	sure = true
+	// add notes the view that starts at the wrapper last taken off.
+	name := ""
+	add := func() {
+		if name != "" {
+			wrapped = append(wrapped, append([]string{name}, fields...))
+		}
+	}
 	for len(fields) > 0 {
 		w := fields[0]
 		if isAssignment(fields[0]) {
@@ -144,6 +161,8 @@ func words(command string) (out []string, sure bool) {
 		if !ok {
 			break
 		}
+		add()
+		name = filepath.Base(w)
 		fields = fields[1:]
 		for len(fields) > 0 && strings.HasPrefix(fields[0], "-") {
 			flag, _, joined := strings.Cut(fields[0], "=")
@@ -170,11 +189,12 @@ func words(command string) (out []string, sure bool) {
 			fields = fields[1:]
 		}
 	}
+	add()
 	if len(fields) == 0 {
-		return nil, sure
+		return nil, wrapped, sure
 	}
 	out = append([]string{filepath.Base(fields[0])}, fields[1:]...)
-	return out, sure
+	return out, wrapped, sure
 }
 
 // bundle reads short options written as one word. known is false when a
@@ -361,22 +381,26 @@ func Decide(typed, expanded string, user []Rule) (class Class, check bool) {
 		expanded = ""
 	}
 	for _, form := range []string{typed, expanded} {
-		for _, part := range parts(form) {
-			if c, matched := never(part, user); matched {
-				return c, false
-			}
+		if c, matched := neverIn(form, user, 0); matched {
+			return c, false
 		}
 	}
 	tw, tsure := words(lastCommand(typed))
-	ct, mt := classify(lastCommand(typed), tw, user)
-	if len(tw) == 0 {
+	ct, mt := classify(lastCommand(typed), user)
+	if len(tw) == 0 && !mt {
+		// No program. A wrapper with options only ("caffeinate -dims",
+		// "sudo -i") is itself what was running, and is offered like any
+		// other command; a bare wrapper, a line of assignments, or nothing,
+		// is not.
+		if len(rawWords(lastCommand(typed))) > 1 {
+			return Default, false
+		}
 		return None, false
 	}
 	ce, me, esure := Default, false, true
 	if expanded != "" {
-		var ew []string
-		ew, esure = words(lastCommand(expanded))
-		ce, me = classify(lastCommand(expanded), ew, user)
+		_, esure = words(lastCommand(expanded))
+		ce, me = classify(lastCommand(expanded), user)
 	}
 	switch {
 	case mt:
@@ -399,17 +423,47 @@ func Decide(typed, expanded string, user []Rule) (class Class, check bool) {
 	return class, class == Auto && expanded != ""
 }
 
-// classify returns the class of one command. The user's rules are tried on
-// the command as written first, so that a rule can name a wrapper
-// ("prefill sudo kubefwd", "none sudo"), then all rules on the program
-// behind the wrappers.
-func classify(command string, w []string, user []Rule) (Class, bool) {
-	if raw := rawWords(command); len(raw) > 0 && len(user) > 0 {
-		if c, ok := matchSet(normalize(raw), user); ok {
-			return c, true
+// strictness orders the classes by how little they let happen by itself.
+var strictness = map[Class]int{None: 4, Resume: 3, Prefill: 2, Reattach: 1, Auto: 0}
+
+// byUser returns the class the user's rules give one command. A rule may
+// name the program or a wrapper in front of it ("prefill sudo kubefwd",
+// "none sudo"), and matches whatever options the wrappers have and whatever
+// other wrappers stand before. Where several rules match in this way, the
+// strictest wins: a line is held back if any of them says so.
+func byUser(command string, user []Rule) (class Class, matched bool) {
+	if len(user) == 0 {
+		return Default, false
+	}
+	w, wrapped, _ := peel(command)
+	views := append(wrapped, rawWords(command), w)
+	for _, v := range views {
+		if len(v) == 0 {
+			continue
+		}
+		if c, ok := matchSet(normalize(v), user); ok && (!matched || strictness[c] > strictness[class]) {
+			class, matched = c, true
 		}
 	}
-	return match(w, user)
+	return class, matched
+}
+
+// classify returns the class of one command: what the user's rules say
+// about it, and failing those the built-in rule for the program behind the
+// wrappers. A user's rule about a wrapper does not undo "none" or "resume"
+// for the program behind it: "auto caffeinate" is not a way to have
+// "caffeinate -i git push" run by itself.
+func classify(command string, user []Rule) (Class, bool) {
+	w, _ := words(command)
+	pc, pm := match(w, user)
+	uc, um := byUser(command, user)
+	switch {
+	case !um:
+		return pc, pm
+	case pm && (pc == None || pc == Resume):
+		return pc, true
+	}
+	return uc, true
 }
 
 // rawWords are a command's words with nothing skipped but assignments.
@@ -424,14 +478,58 @@ func rawWords(command string) []string {
 	return append([]string{filepath.Base(f[0])}, f[1:]...)
 }
 
+// scriptShells run the word after -c as a command line.
+var scriptShells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true}
+
+// neverIn reports whether a "none" or "resume" rule matches any command of
+// a line, also one inside a quoted script (sh -c "...") or a command
+// substitution. Such text is split as if it stood in the line itself, which
+// finds a command too many rather than one too few.
+func neverIn(cmdline string, user []Rule, depth int) (Class, bool) {
+	for _, part := range parts(cmdline) {
+		if c, matched := never(part, user); matched {
+			return c, true
+		}
+		if depth >= 3 {
+			continue
+		}
+		if strings.Contains(part, "`") {
+			// Outside quotes too, where it does not end a word.
+			if c, matched := neverIn(strings.ReplaceAll(part, "`", ";"), user, depth+1); matched {
+				return c, true
+			}
+		}
+		f := fields(part)
+		shell := false
+		for i, w := range f {
+			script := ""
+			switch {
+			case shell && i+1 < len(f) && strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.HasSuffix(w, "c"):
+				// -c, or letters ending in it: -lc, -ic.
+				script = f[i+1]
+			case strings.Contains(w, "$(") || strings.Contains(w, "`"):
+				script = strings.NewReplacer("`", ";", "$(", ";").Replace(w)
+			}
+			shell = shell || scriptShells[filepath.Base(w)]
+			if script == "" {
+				continue
+			}
+			if c, matched := neverIn(script, user, depth+1); matched {
+				return c, true
+			}
+		}
+	}
+	return Default, false
+}
+
 // never reports whether a "none" or "resume" rule matches one command of a
 // line. Where the program was found for certain, only it is asked. Where it
 // was not (a wrapper option this package does not know), every word is
 // tried as the program: one match too many costs a command that is not
 // offered again, one too few puts "git push" back at the prompt.
 func never(part string, user []Rule) (Class, bool) {
-	w, sure := words(part)
-	if c, ok := classify(part, w, user); ok && (c == None || c == Resume) {
+	_, sure := words(part)
+	if c, ok := classify(part, user); ok && (c == None || c == Resume) {
 		return c, true
 	}
 	if sure {

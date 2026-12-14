@@ -229,7 +229,13 @@ func foregroundPS(pid int) (pgid, tpgid int, args []string, err error) {
 	if tpgid, err = strconv.Atoi(f[1]); err != nil {
 		return 0, 0, nil, err
 	}
-	return pgid, tpgid, f[2:], nil
+	args = f[2:]
+	// Where the system gives the arguments one by one, take those: ps joins
+	// them with spaces, and a value with a space in it comes apart.
+	if data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline"); err == nil && len(data) > 0 {
+		args = strings.Split(strings.TrimRight(string(data), "\x00"), "\x00")
+	}
+	return pgid, tpgid, args, nil
 }
 
 // interactive reports whether the agent process is the program the user is
@@ -239,14 +245,51 @@ func interactive(pid int) bool {
 	if err != nil || pgid != tpgid {
 		return false
 	}
-	// Any word, not the first one that is no option: an option's value
-	// may stand before the subcommand.
-	for _, a := range args[1:] {
-		if background[a] {
-			return false
-		}
+	return conversation(args)
+}
+
+// Options of the agents that take a value in the next word, and ones that
+// take none. Only what stands before the subcommand matters.
+var (
+	agentValueOpts = map[string]bool{
+		"-c": true, "--config": true, "-m": true, "--model": true, "-p": true, "--profile": true,
+		"-s": true, "--sandbox": true, "-a": true, "--ask-for-approval": true, "-C": true, "--cd": true,
+		"-i": true, "--image": true, "--add-dir": true, "--local-provider": true, "--remote": true,
+		"--enable": true, "--disable": true,
 	}
-	return true
+	agentPlainOpts = map[string]bool{
+		"--oss": true, "--full-auto": true, "--search": true, "--no-alt-screen": true,
+		"--dangerously-bypass-approvals-and-sandbox": true, "--yolo": true,
+	}
+)
+
+// conversation reports whether an agent's arguments start a conversation
+// and not one of the subcommands that do something else. Only the word in
+// the subcommand's place is looked at: the words of a first prompt
+// ("review the login flow") and the values of options are not subcommands.
+// After an option this does not know, whose value the next word may be, the
+// word after that is looked at as well; a conversation taken for something
+// else is only not reported.
+func conversation(args []string) bool {
+	i, unsure := 1, false
+	for i < len(args) && strings.HasPrefix(args[i], "-") {
+		name, _, joined := strings.Cut(args[i], "=")
+		switch {
+		case agentValueOpts[name] && !joined:
+			i++
+		case agentValueOpts[name] || agentPlainOpts[name]:
+		default:
+			unsure = true
+		}
+		i++
+	}
+	if i >= len(args) {
+		return true
+	}
+	if background[args[i]] {
+		return false
+	}
+	return !(unsure && i+1 < len(args) && background[args[i+1]])
 }
 
 // writeTTY sends seq to the terminal the owner runs in. A hook may have no

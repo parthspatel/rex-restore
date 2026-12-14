@@ -226,13 +226,15 @@ func TestUserRulesMayNameAWrapper(t *testing.T) {
 		t.Fatal(err)
 	}
 	for cmd, want := range map[string]Class{
-		"sudo kubefwd svc":     Prefill,
-		"kubefwd svc":          Auto,
-		"sudo -E kubefwd svc":  Auto, // the rule says "sudo kubefwd", and this is not that
-		"doas k9s":             None,
-		"sudo k9s":             Auto,
-		"terraform plan":       Auto,
-		"cd x && sudo kubefwd": Prefill,
+		"sudo kubefwd svc":      Prefill,
+		"kubefwd svc":           Auto,
+		"sudo -E kubefwd svc":   Prefill, // whatever options sudo has
+		"time sudo kubefwd svc": Prefill, // and whatever stands before it
+		"nice doas -n k9s":      None,
+		"doas k9s":              None,
+		"sudo k9s":              Auto,
+		"terraform plan":        Auto,
+		"cd x && sudo kubefwd":  Prefill,
 	} {
 		if got := Classify(cmd, user); got != want {
 			t.Errorf("Classify(%q) = %s, want %s", cmd, got, want)
@@ -259,6 +261,76 @@ func TestFallbackOnlyForTheAgentAlone(t *testing.T) {
 		}
 		if alone := AgentAlone(cmd); alone != (want != "") {
 			t.Errorf("AgentAlone(%q) = %v", cmd, alone)
+		}
+	}
+}
+
+// From a review: a rule about a wrapper does not undo "none" or "resume" for
+// the program behind it, holds with options and other wrappers in front,
+// and a wrapper with options alone is a command like any other.
+func TestWrapperRulesDoNotMaskTheProgram(t *testing.T) {
+	rules := func(text string) []Rule {
+		r, err := Parse(strings.NewReader(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, c := range []struct {
+		rules, cmd string
+		want       Class
+	}{
+		{"auto caffeinate", "caffeinate -i rm -rf big", None},
+		{"auto caffeinate", "caffeinate -i git push", None},
+		{"auto caffeinate", "caffeinate -i make watch", Auto},
+		{"auto caffeinate", "caffeinate -i", Auto},
+		{"auto time", "time claude", Resume},
+		{"auto nice", "nice -n 5 claude", Resume},
+		{"prefill sudo", "sudo rm -rf build", None},
+		{"prefill sudo", "sudo git push", None},
+		{"prefill sudo", "sudo k9s", Prefill},
+		{"prefill sudo", "nice sudo kubefwd svc -n x", Prefill},
+		{"none sudo", "time sudo kubefwd svc", None},
+		{"none sudo", "command sudo kubefwd svc", None},
+		{"none sudo", "cd x && sudo -E k9s", None},
+		{"none sudo", "k9s", Auto},
+		// The strictest of the user's rules that match wins.
+		{"auto sudo\nprefill sudo kubefwd", "sudo kubefwd svc", Prefill},
+		{"auto sudo\nprefill kubefwd", "sudo kubefwd svc", Prefill},
+		// A rule of the user's about the program itself still beats the
+		// built-in one.
+		{"auto git push", "git push", Auto},
+		{"auto git push\nprefill sudo", "sudo git push", Prefill},
+		{"prefill caffeinate", "caffeinate -dims", Prefill},
+		{"", "caffeinate -dims", Prefill},
+		{"", "sudo -i", Prefill},
+		{"", "sudo", None},
+		{"", "FOO=1 BAR=2", None},
+	} {
+		if got := Classify(c.cmd, rules(strings.ReplaceAll(c.rules, "\\n", "\n"))); got != c.want {
+			t.Errorf("rules %q: Classify(%q) = %s, want %s", c.rules, c.cmd, got, c.want)
+		}
+	}
+}
+
+// From a review: a command that is never offered is found inside a quoted
+// script and inside a substitution as well; quoted text that is no command
+// line is still left alone.
+func TestNeverInsideScripts(t *testing.T) {
+	for cmd, want := range map[string]Class{
+		`bash -c "npm run build; rm -rf dist"`:                   None,
+		`sh -c 'cd repo && git push'`:                            None,
+		`sudo bash -lc "cd app; rm -rf dist; npm run dev"`:       None,
+		`echo "$(git push)"`:                                     None,
+		"echo `git push`":                                        None,
+		`bash -c "bash -c 'git push'"`:                           None,
+		`grep -r "rm -rf" .`:                                     Prefill,
+		`git commit -m "git push; rm -rf x"`:                     Prefill,
+		`sh -c "npm run dev"`:                                    Prefill,
+		`kubectl logs -f "$(kubectl get pod -o name | head -1)"`: Prefill,
+	} {
+		if got := Classify(cmd, nil); got != want {
+			t.Errorf("Classify(%q) = %s, want %s", cmd, got, want)
 		}
 	}
 }

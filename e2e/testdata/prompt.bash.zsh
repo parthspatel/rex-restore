@@ -108,8 +108,10 @@ else
   check timeout $(( a != 0 && b == 0 && c != 0 && d == 0 )) "waits, then runs by itself"
 
   start "" $auto; await $waiting; type x; collect 2.8; ran; a=$?; declined; c=$?
-  type $'\r'; collect 0.8; [[ $out == *$'RAN-42 endx\r'* ]]; b=$?; stop
-  check letter $(( a != 0 && b == 0 && c == 0 )) "a letter cancels, is typed after the command, and the refusal is noted"
+  [[ $out == *'was running: echo RAN-'* ]]; d=$?
+  type $'s\r'; collect 2.5; [[ $out != *RAN-42* && $out == *'xs: command not found'* ]]; b=$?
+  type $'\e[A\e[A\r'; collect 0.8; ran; e=$?; stop
+  check letter $(( a != 0 && b == 0 && c == 0 && d == 0 && e == 0 )) "a letter cancels and starts a line of its own; the command is named and comes back with the Up arrow"
 
   start "" $auto; await $waiting; type $'\r'; collect 0.8; ran; a=$?; stop
   check enter $(( a == 0 )) "Enter runs it at once"
@@ -129,6 +131,22 @@ else
   start "" $auto; await $waiting; type $'\e[200~zz\necho PASTED\n\e[201~'; collect 2.8
   [[ $out == *$'PASTED\r'* || $out == *RAN-42* ]]; b=$?; stop
   check paste-marked $(( b != 0 )) "a paste the terminal marks as one runs nothing"
+
+  # From a review: a later command of the prompt, written with a redirection.
+  start 0 $auto "" $'PROMPT_COMMAND+=$\'\\n\'"true after >/dev/null"'; await 'P> '; collect 1.5; ran; a=$?; stop
+  check prompt-after $(( a == 0 )) "a prompt command added after the hook does not keep the command from running"
+
+  # From a review: a line typed while the shell was starting. The terminal's
+  # reply must not become input of the program that line starts.
+  rm -f $work/got
+  start 0 $auto "sleep 1"; type "cat > $work/got"$'\r'; collect 3.0; type $'\C-d'; collect 2.0; ran; a=$?
+  [[ -e $work/got && ! -s $work/got ]]; b=$?; [[ $out == *'echo RAN-$((40+2)) end'* ]]; c=$?; stop
+  check typeahead-line $(( a != 0 && b == 0 && c == 0 )) "a line typed ahead does not get the terminal's reply; the command is shown afterwards, not run"
+
+  # From a review: Enter typed while the shell was starting.
+  start 0 $'prefill\techo RAN-$((40+2)) end' "sleep 1"; type $'\r'; await 'P> '; collect 2.5; ran; a=$?
+  type $'\r'; collect 0.8; ran; b=$?; stop
+  check early-enter $(( a != 0 && b == 0 )) "an Enter typed during startup does not lose the command"
 
   start 0 $auto; await 'P> '; collect 1.0; ran; a=$?; stop
   check zero $(( a == 0 )) "a delay of 0 runs at once"
@@ -213,6 +231,28 @@ if (( major >= 4 )); then
 fi
 run 'while :; do cat; break; done'; a=$REPLY; finish
 [[ $a == 'while :; do cat; break; done' ]]; check record-loop $(( $? == 0 )) "a loop is recorded ($a)"
+# From a review of the recorder.
+run 'while :; do cat; break; done'; a=$REPLY; finish
+[[ $a == 'while :; do cat; break; done' ]]; check record-loop-repeat $(( $? == 0 )) "a repeated loop is recorded though the history skips it ($a)"
+type $'(true)\r'; collect 0.5
+run ' cat -u'; a=$REPLY; finish
+[[ -z $a ]]; check record-stale $(( $? == 0 )) "after a line that runs nothing in this shell, a line kept out of the history is not taken for it ($a)"
+run 'cat>/dev/null'; a=$REPLY; finish
+[[ $a == 'cat>/dev/null' ]]; check record-spacing $(( $? == 0 )) "a line is recorded whatever its spacing ($a)"
+type $'e() { cat; }\r'; collect 0.3
+run 'e'; a=$REPLY; finish
+[[ $a == e ]]; check record-short $(( $? == 0 )) "a command whose name is part of the prompt's own is recorded ($a)"
+stop
+
+# A trap that fires while the prompt waits is not the user running something.
+start 0 "" "trap 'W=1' USR1; echo \$\$ > \$RK_WORK/pid"; await 'P> '; collect 0.5
+print -r -- 'echo held' > $block/declined
+repeat 4; do kill -USR1 $(<$work/pid); collect 0.2; done
+[[ -s $block/declined ]]; a=$?
+run 'cat'; b=$REPLY; finish; [[ ! -e $block/declined ]]; c=$?
+check record-trap $(( a == 0 && c == 0 )) "a trap at the prompt does not count as a command; the next command does" && [[ $b == cat ]]
+[[ $b == cat ]]; check record-after-trap $(( $? == 0 )) "and that command is recorded ($b)"
+
 # The hangup: the shell leaves without another prompt and notes when.
 run 'cat -u'; stop
 () { local -F until=$(( EPOCHREALTIME + 3 )); while [[ ! -s $block/live/ended ]] && (( EPOCHREALTIME < until )); do zselect -t 5; done }
@@ -233,7 +273,9 @@ __bp_dbg() {
   [ -n "$__bp_go" ] || return 0
   case $BASH_COMMAND in __bp_*|_rexkeep_*) return 0 ;; esac
   __bp_go=
-  local f; for f in "${preexec_functions[@]}"; do "$f" x; done
+  local f line
+  line=$(HISTTIMEFORMAT= builtin history 1 | sed "1 s/^ *[0-9][0-9]*[* ] //")
+  for f in "${preexec_functions[@]}"; do "$f" "$line"; done
 }
 trap __bp_dbg DEBUG
 PROMPT_COMMAND="$PROMPT_COMMAND

@@ -1,6 +1,9 @@
 # rexkeep v0.2 plan
 
-Status: draft for the owner, 2026-12-13. Covers improvements 1–9 and 11 from the review of v0.1.
+Status: phases 0–6 are built (2026-12-14), one commit each plus review fixes; phase 7 (browser
+panes) and the fish hook are not built, by the owner's decision. What was verified and how is in
+`docs/spikes.md`. Nothing is installed on the live machine. The text below is the plan as it
+was written on 2026-12-13; it covers improvements 1–9 and 11 from the review of v0.1.
 Improvement 10 (control over what is saved) is out of scope.
 
 Basis: five research runs on throwaway Rex 1.0.1 servers (API revision 31), each re-checked by a

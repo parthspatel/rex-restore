@@ -100,8 +100,10 @@ start ""; await $waiting; collect 0.8; ran; a=$?; collect 2.3; ran; b=$?; declin
 check timeout $(( a != 0 && b == 0 && c != 0 )) "waits, then runs by itself"
 
 start ""; await $waiting; zpty -w -n z x; collect 2.8; ran; a=$?; declined; c=$?
-zpty -w -n z $'\r'; collect 0.8; [[ $out == *$'RAN-42 endx\r'* ]]; b=$?; stop
-check letter $(( a != 0 && b == 0 && c == 0 )) "a letter cancels, is typed after the command, and the refusal is noted"
+[[ $out == *'was running: echo RAN-'* ]]; d=$?
+zpty -w -n z $'s\r'; collect 0.8; [[ $out != *RAN-42* && $out == *'command not found: xs'* ]]; b=$?
+zpty -w -n z $'\e[A\e[A\r'; collect 0.8; ran; f=$?; stop
+check letter $(( a != 0 && b == 0 && c == 0 && d == 0 && f == 0 )) "a letter cancels and starts a line of its own; the command is named and comes back with the Up arrow"
 
 start ""; await $waiting; zpty -w -n z $'\r'; collect 0.6; ran; a=$?; stop
 check enter $(( a == 0 )) "Enter runs it at once"

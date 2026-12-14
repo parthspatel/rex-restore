@@ -82,10 +82,22 @@ func TestCrashRestore(t *testing.T) {
 
 	t.Run("a key during the wait stops an auto command", func(t *testing.T) {
 		defer h.in(t)()
+		defer cancel.show(t)
 		cancel.waitScreen("any key cancels")
 		h.mustRex("send", "-b", cancel.block, "x")
-		h.waitFor("the key to be typed after the command", 10*time.Second, func() bool {
-			return strings.TrimSpace(cancel.lastLine()) == strings.TrimSpace(prompt)+" e2e-auto cx"
+		// A letter is the start of a line of the user's own: the command
+		// makes room for it and waits in the history.
+		h.waitFor("the key to start a line of its own", 10*time.Second, func() bool {
+			screen := cancel.screen()
+			if !strings.Contains(screen, "was running: e2e-auto c") {
+				return false
+			}
+			for _, l := range strings.Split(screen, "\n") {
+				if strings.TrimSpace(l) == strings.TrimSpace(prompt)+" x" {
+					return true
+				}
+			}
+			return false
 		})
 		time.Sleep(9 * time.Second) // longer than the wait
 		if n := count(h.ranLog(), "e2e-auto_c"); n != 1 {
@@ -174,6 +186,7 @@ func TestCrashRestore(t *testing.T) {
 	if mux != nil {
 		t.Run("a tmux session is attached again", func(t *testing.T) {
 			defer h.in(t)()
+			defer mux.show(t)
 			mux.waitProgram("tmux")
 		})
 	}
@@ -680,4 +693,11 @@ func TestDetachedPaneIsSaved(t *testing.T) {
 	h.waitFor("the detached pane to be saved", 20*time.Second, func() bool { return last() > 0 })
 	first := last()
 	h.waitFor("the detached pane to be saved again", 20*time.Second, func() bool { return last() >= first+10 })
+}
+
+// show logs the end of the pane's screen if the test has failed.
+func (p *pane) show(t *testing.T) {
+	if t.Failed() {
+		t.Logf("pane %s shows:\n%s", p.name, tail(p.screen()))
+	}
 }

@@ -88,13 +88,23 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 		return fmt.Errorf("%s: \"SessionStart\" is not a list; the file was not changed", path)
 	}
 	var kept []any
-	had, same := false, false
+	had, same, edited := false, false, false
 	for _, e := range list {
-		if isOurs(e) {
-			had = true
-			same = same || command(e) == CodexCommand(bin)
+		if !isOurs(e) {
+			kept = append(kept, e)
 			continue
 		}
+		// The first of rexkeep's entries stays where it is, with whatever
+		// the user has added to it (a matcher, a timeout); only its command
+		// is set. Any further one is a leftover and goes.
+		edited = edited || extended(e)
+		if had || remove {
+			had = true
+			continue
+		}
+		had = true
+		same = command(e) == CodexCommand(bin)
+		e.(map[string]any)["hooks"].([]any)[0].(map[string]any)["command"] = CodexCommand(bin)
 		kept = append(kept, e)
 	}
 	switch {
@@ -102,11 +112,19 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 		return nil
 	case remove:
 		fmt.Fprintf(out, "removed the hook from %s\n", path)
-	case same && len(kept) == len(list)-1:
+		if edited {
+			// Settings of the user's go with the entry. Keep the file as
+			// it was, so they are not gone for good.
+			before := path + ".rexkeep-removed"
+			if err := writeKeepingMode(before, orig, 0o600); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "the entry had settings added to it; the file as it was is in %s\n", before)
+		}
+	case same && len(kept) == len(list):
 		fmt.Fprintf(out, "the SessionStart hook is already in %s\n", path)
 		return nil
 	case had:
-		kept = append(kept, codexEntry(bin))
 		fmt.Fprintf(out, "updated the SessionStart hook in %s\n", path)
 	default:
 		kept = append(kept, codexEntry(bin))
@@ -130,10 +148,11 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 			mode = st.Mode().Perm()
 		}
 		// The backup is the file as it was before rexkeep first touched
-		// it. A later run, which finds rexkeep's entry in the file, must
-		// not replace it.
+		// it. No later run replaces it: not one that finds rexkeep's entry
+		// in the file, and not one after the entry was removed, when the
+		// file is already one rexkeep has written.
 		backup := path + ".rexkeep-backup"
-		if _, err := os.Lstat(backup); !had || errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(backup); errors.Is(err, os.ErrNotExist) {
 			if err := writeKeepingMode(backup, orig, mode); err != nil {
 				return err
 			}
@@ -187,6 +206,22 @@ func isOurs(entry any) bool {
 	}
 	cmd, _ := c["command"].(string)
 	return strings.HasSuffix(cmd, " "+codexMark)
+}
+
+// extended reports whether an entry isOurs has accepted carries anything the
+// user added: a key of the entry besides "hooks", or of the command besides
+// "type" and "command".
+func extended(entry any) bool {
+	e := entry.(map[string]any)
+	if len(e) != 1 {
+		return true
+	}
+	for k := range e["hooks"].([]any)[0].(map[string]any) {
+		if k != "type" && k != "command" {
+			return true
+		}
+	}
+	return false
 }
 
 // CodexHookBinary returns the program rexkeep's entry in Codex's hooks file

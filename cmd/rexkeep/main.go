@@ -336,7 +336,13 @@ func decide(cmdline, expanded string) (action, command, expect string) {
 		}
 		// A line with more to it than the agent: Rex does not resume
 		// that, and there is no shorter way back than the line itself.
-		if !policy.AgentAlone(cmdline) {
+		// Judged by what really ran: an alias may stand for
+		// "cd proj && claude".
+		ran := expanded
+		if ran == "" {
+			ran = cmdline
+		}
+		if !policy.AgentAlone(ran) {
 			return "prefill", cmdline, ""
 		}
 	}
@@ -393,12 +399,17 @@ func runReplay(args []string) error {
 		StartedAt   time.Time `json:"started_at"`
 		APIRevision int       `json:"api_revision"`
 	}
-	rex, done, err := reach(context.Background())
+	// One limit for finding the server and asking it, by whichever way: a
+	// shell that is starting waits for this.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	rex, done, err := reach(ctx)
 	if err != nil {
+		cancel()
 		return err
 	}
-	err = rex.JSON(context.Background(), &who, "whoami", "--json")
+	err = rex.JSON(ctx, &who, "whoami", "--json")
 	done()
+	cancel()
 	if err != nil {
 		return err
 	}
@@ -451,6 +462,10 @@ func runReplay(args []string) error {
 	for _, v := range back.Vars {
 		fmt.Printf("env\t%s=%s\n", v.Name, v.Value)
 	}
+	// After the values, and a word older hooks pass over.
+	for _, name := range back.Over {
+		fmt.Printf("over\t%s\n", name)
+	}
 	for _, name := range back.Unset {
 		fmt.Printf("unset\t%s\n", name)
 	}
@@ -466,6 +481,8 @@ func runReplay(args []string) error {
 	}
 	starts := replay.NoteStart(root, srv, guard.Window)
 	action, cmd, expect, remember := "none", "", "", true
+	// judged: the guard has looked at this start, or the command is held.
+	judged := false
 	if res.Running != "" && !strings.ContainsAny(res.Running, "\t\n\r") {
 		action, cmd, expect = decide(res.Running, res.Expanded)
 	}
@@ -487,6 +504,7 @@ func runReplay(args []string) error {
 		// something is missing, and the command must still not run.
 		action, cmd, expect = "prefill", res.Running, ""
 		fmt.Printf("note\tnot started automatically: %s\n", lost[0])
+		judged = true
 		if err := replay.Hold(dir, res.Running); err != nil {
 			// What cannot be held is not kept for the next restart.
 			fmt.Fprintln(os.Stderr, "rexkeep:", err)
@@ -499,10 +517,19 @@ func runReplay(args []string) error {
 		action, expect = "prefill", ""
 	}
 	if action == "auto" || action == "attach" {
+		judged = true
 		if ok, why := guard.Allow(dir, res, srv, starts); !ok {
 			action, cmd, expect = "prefill", res.Running, ""
 			fmt.Printf("note\t%s\n", why)
 		}
+	}
+	if !judged {
+		// Only offered, for a reason the guard has no part in: a rule, a
+		// rules file that cannot be read, a shell that cannot show a
+		// command first. How long the command lived this time has not been
+		// looked at, so what an earlier start noted about it says nothing
+		// now: at the next restart it counts as never judged.
+		replay.Unjudged(dir)
 	}
 	// Remembered until the user runs or replaces it, so that a second restart
 	// before then offers it again.

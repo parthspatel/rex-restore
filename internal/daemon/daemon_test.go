@@ -503,3 +503,65 @@ func TestProgramInAClosedBlockIsLookedAtAtOnce(t *testing.T) {
 		t.Error("the closed block is no longer due for deletion")
 	}
 }
+
+// The end of the event stream is the end of the server only if the server
+// does not answer any more.
+func TestStreamEndIsNotAlwaysTheServersEnd(t *testing.T) {
+	noted := func(f *fixture) bool {
+		_, err := os.Stat(filepath.Join(f.root, "server-end"))
+		return err == nil
+	}
+	cases := []struct {
+		name   string
+		reach  func(context.Context) (string, bool)
+		cancel bool
+		note   bool
+		lost   bool
+	}{
+		{name: "nothing to ask", note: true},
+		{name: "no server", reach: func(context.Context) (string, bool) { return "", true }, note: true},
+		{name: "another run", reach: func(context.Context) (string, bool) { return "run-2", false }, note: true},
+		{name: "the same run", reach: func(context.Context) (string, bool) { return "run-1", false }, lost: true},
+		{name: "no answer", reach: func(context.Context) (string, bool) { return "", false }, lost: true},
+		{name: "daemon stopping", cancel: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.d.reach = c.reach
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if c.cancel {
+				cancel()
+			}
+			f.rex.End()
+			at := f.d.follow(ctx, f.who)
+			if got := noted(f); got != c.note {
+				t.Errorf("server end noted = %v, want %v", got, c.note)
+			}
+			if got := !at.IsZero(); got != c.lost {
+				t.Errorf("stream reported lost = %v, want %v", got, c.lost)
+			}
+		})
+	}
+}
+
+// A new connection to the run already followed keeps what the daemon knows
+// about it; a new run starts from nothing.
+func TestBeginAgainForTheSameRun(t *testing.T) {
+	f := newFixture(t)
+	d := f.d
+	seen := d.seen
+	d.closed[blockA] = f.clk.t
+	d.collected = true
+	f.clk.t = f.clk.t.Add(time.Hour)
+
+	d.begin(f.who)
+	if _, ok := d.closed[blockA]; !ok || !d.collected || !d.seen.Equal(seen) {
+		t.Errorf("same run: closed=%v collected=%v seen moved=%v", d.closed, d.collected, !d.seen.Equal(seen))
+	}
+	d.begin(whoami{InstanceID: "run-2", StartedAt: f.clk.t, APIRevision: TestedAPI})
+	if len(d.closed) != 0 || d.collected || d.seen.Equal(seen) {
+		t.Errorf("new run: closed=%v collected=%v seen moved=%v", d.closed, d.collected, !d.seen.Equal(seen))
+	}
+}

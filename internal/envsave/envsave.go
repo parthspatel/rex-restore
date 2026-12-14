@@ -12,7 +12,9 @@ import (
 	"bufio"
 	"bytes"
 	"compress/zlib"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,13 +58,16 @@ var neverPrefix = []string{"LD_", "DYLD_", "REX", "DIRENV_", "BASH_", "ZSH_", "N
 // is no place for one. secretParts are looked for anywhere in a name,
 // secretWords as whole words between underscores.
 var (
-	secretParts = []string{"SECRET", "TOKEN", "PASSWORD", "PASSWD", "PASSPHRASE", "CREDENTIAL", "PRIVATE", "APIKEY", "COOKIE"}
+	secretParts = []string{"SECRET", "TOKEN", "PASSWORD", "PASSWD", "PASSPHRASE", "PASSCODE", "CREDENTIAL", "PRIVATE", "APIKEY", "COOKIE"}
 	secretWords = map[string]bool{
 		"KEY": true, "KEYS": true, "PASS": true, "PAT": true, "AUTH": true, "SESSION": true,
 		"URL": true, "URI": true, "DSN": true, "PIN": true, "OTP": true,
 		"PWD": true, "JWT": true, "BEARER": true, "SK": true, "CREDS": true,
-		"CONN": true, "CONNECTION": true, "LOGIN": true,
+		"CONN": true, "CONNECTION": true, "LOGIN": true, "PW": true, "SALT": true,
 	}
+	// secretEnds are endings of names written without an underscore:
+	// SSHPASS, DBPASS, ROOTPW.
+	secretEnds = []string{"PASS", "PW", "PWD"}
 )
 
 // ValidName reports whether name looks like an exported variable this package
@@ -111,6 +116,11 @@ func looksSecret(name string) bool {
 			return true
 		}
 	}
+	for _, e := range secretEnds {
+		if strings.HasSuffix(name, e) {
+			return true
+		}
+	}
 	return false
 }
 
@@ -134,7 +144,7 @@ func Allowed(name string, user []string) bool {
 // characters (so it stays one line, and one word of a hook line), not longer
 // than MaxValue, and not an address with a password in it.
 func ValidValue(v string) bool {
-	if len(v) > MaxValue || userinfo.MatchString(v) {
+	if len(v) > MaxValue || userinfo.MatchString(v) || bareUserinfo.MatchString(v) || secretAssign.MatchString(v) {
 		return false
 	}
 	for _, r := range v {
@@ -148,7 +158,19 @@ func ValidValue(v string) bool {
 // userinfo matches scheme://something@ in a value: a user with a password,
 // a password alone (redis://:pw@host) or a token in the user's place
 // (https://token@host).
-var userinfo = regexp.MustCompile(`://[^/@\s]+@`)
+//
+// A password may hold a slash, so the second form goes on past one where a
+// colon came first (user:pa/ss@host). That also refuses an address with a
+// port and an @ further on, which costs a variable that is not saved and is
+// said so.
+var userinfo = regexp.MustCompile(`://[^/@\s]+@|://[^/@\s]*:[^@\s]*@`)
+
+// bareUserinfo is user:password@host without a scheme in front.
+var bareUserinfo = regexp.MustCompile(`^[^/@\s:]+:[^/@\s]+@`)
+
+// secretAssign is a password given by name inside a value: a query string
+// (?password=...) or a connection string (Password=...;).
+var secretAssign = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api_?key)\s*=`)
 
 // UserFile is the file with the user's extra names, one per line.
 func UserFile() string {
@@ -223,6 +245,32 @@ func LoadUser() (names []string, known bool, err error) {
 // unknown holds allowed names whose value cannot be saved (too long, a
 // control character, a password in it). Nothing is concluded about them.
 func Pick(environ, user []string) (own map[string]string, unknown map[string]bool) {
+	p := pick(environ, user)
+	return p.own, p.unknown
+}
+
+type picked struct {
+	own     map[string]string
+	unknown map[string]bool
+	// marks has, for each unknown name, a short mark of its value: enough
+	// to tell that it changed, far too little to tell what it is.
+	marks map[string]string
+	// over are names whose own value was showing although direnv has set
+	// one for the directory: the pane set it after direnv did.
+	over map[string]bool
+}
+
+// mark is two bytes of a hash of the variable. It goes to disk for values
+// that are themselves kept off it; sixteen bits say next to nothing about a
+// value and still show a change 65,535 times in 65,536.
+func mark(name, value string) string {
+	sum := sha256.Sum256([]byte(name + "=" + value))
+	return hex.EncodeToString(sum[:2])
+}
+
+func pick(environ, user []string) picked {
+	own, unknown := map[string]string{}, map[string]bool{}
+	p := picked{own: own, unknown: unknown, marks: map[string]string{}, over: map[string]bool{}}
 	env := map[string]string{}
 	for _, kv := range environ {
 		if name, value, ok := strings.Cut(kv, "="); ok {
@@ -230,7 +278,6 @@ func Pick(environ, user []string) (own map[string]string, unknown map[string]boo
 		}
 	}
 	prev, next := Direnv(env["DIRENV_DIFF"])
-	own, unknown = map[string]string{}, map[string]bool{}
 	seen := map[string]bool{}
 	for _, set := range [][]string{Builtin, user} {
 		for _, name := range set {
@@ -241,6 +288,8 @@ func Pick(environ, user []string) (own map[string]string, unknown map[string]boo
 			value, has := env[name]
 			if now, managed := next[name]; managed && has && value == now {
 				value, has = prev[name] // direnv's value is showing; this was under it
+			} else if managed && has {
+				p.over[name] = true // the pane's own value, set over direnv's
 			} else if before, removed := prev[name]; removed && !managed && !has {
 				value, has = before, true // direnv took it away for this directory
 			}
@@ -248,12 +297,13 @@ func Pick(environ, user []string) (own map[string]string, unknown map[string]boo
 			case !has || value == "":
 			case !ValidValue(value):
 				unknown[name] = true
+				p.marks[name] = mark(name, value)
 			default:
 				own[name] = value
 			}
 		}
 	}
-	return own, unknown
+	return p
 }
 
 // Direnv decodes direnv's DIRENV_DIFF: the variables direnv changed in this
@@ -322,12 +372,45 @@ func Decode(data []byte) map[string]string {
 func Odd(data []byte) []string {
 	var out []string
 	for _, line := range strings.Split(string(data), "\n") {
+		// A mark of the value may follow the name; see oddMarks.
+		line, _, _ = strings.Cut(line, ":")
 		if line != "" && !strings.Contains(line, "=") && ValidName(line) {
 			out = append(out, line)
 		}
 	}
 	sort.Strings(out)
 	return out
+}
+
+// oddMarks reads the names Odd reads, each with the mark of its value that
+// was written after it, or "" where there is none.
+func oddMarks(data []byte) map[string]string {
+	out := map[string]string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		name, m, _ := strings.Cut(line, ":")
+		if name != "" && !strings.Contains(line, "=") && ValidName(name) {
+			out[name] = m
+		}
+	}
+	return out
+}
+
+// encodeMarked writes names alone on their lines, each followed by ":" and
+// the mark of its value where one is given.
+func encodeMarked(names map[string]bool, marks map[string]string) []byte {
+	list := make([]string, 0, len(names))
+	for n := range names {
+		list = append(list, n)
+	}
+	sort.Strings(list)
+	var b bytes.Buffer
+	for _, n := range list {
+		if m := marks[n]; m != "" {
+			n += ":" + m
+		}
+		b.WriteString(n + "\n")
+	}
+	return b.Bytes()
 }
 
 func encodeOdd(names map[string]bool) []byte {

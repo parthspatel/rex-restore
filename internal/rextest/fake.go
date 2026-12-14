@@ -129,6 +129,16 @@ func (f *Fake) Events(context.Context) (<-chan []byte, error) {
 	return f.events, nil
 }
 
+// End closes the event channel, as the end of a connection does.
+func (f *Fake) End() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.events == nil {
+		f.events = make(chan []byte, 64)
+	}
+	close(f.events)
+}
+
 func decode(reply, out any) error {
 	if out == nil {
 		return nil

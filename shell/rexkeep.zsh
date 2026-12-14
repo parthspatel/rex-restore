@@ -148,8 +148,18 @@ _rexkeep_line_init() {
     zle -M "rexkeep: resuming in $wait s - any key cancels"
     zle -R
     if read -t $wait -k 1 key; then
-      zle -M ''
       _rexkeep_declined "$cmd"
+      if [[ $key != [[:print:]] ]]; then
+        zle -M ''
+      else
+        # A letter is the start of something the user is typing, perhaps
+        # without looking. It must not be typed onto the end of the saved
+        # command, where the next Enter would run the two as one line. The
+        # line is theirs; the saved command is named and kept in reach.
+        BUFFER=
+        print -s -- "$cmd"
+        zle -M "rexkeep: was running: $cmd (the Up arrow brings it back)"
+      fi
       zle -U -- "$key"
       return 0
     fi
@@ -220,6 +230,11 @@ _rexkeep_env_again() {
       asked=1
       under=("${(@f)$("${REXKEEP_BIN:-rexkeep}" direnv-names 2>/dev/null)}")
     fi
+    # A value the pane had set over direnv's goes over it again.
+    if (( ${_rexkeep_over[(Ie)$name]} )); then
+      _rexkeep_setenv "$pair" || typeset -g _rexkeep_envfail="$name could not be set"
+      continue
+    fi
     # The saved value underneath direnv's: the pane as it was.
     (( ${under[(Ie)$pair]} )) && continue
     if (( ${under[(Ie)$name]} + ${under[(I)$name=*]} )); then
@@ -228,7 +243,7 @@ _rexkeep_env_again() {
     fi
     _rexkeep_setenv "$pair" || typeset -g _rexkeep_envfail="$name could not be set"
   done
-  unset _rexkeep_env
+  unset _rexkeep_env _rexkeep_over
 }
 
 # Ask rexkeep what the previous server run left for this pane. It prints the
@@ -239,7 +254,7 @@ _rexkeep_replay() {
   emulate -L zsh
   local -a lines
   local line
-  typeset -ga _rexkeep_env
+  typeset -ga _rexkeep_env _rexkeep_over
   lines=("${(@f)$("${REXKEEP_BIN:-rexkeep}" replay "$REX_BLOCK" 2>/dev/null)}") || return 1
   for line in $lines; do
     case $line in
@@ -256,6 +271,7 @@ _rexkeep_replay() {
                      _rexkeep_env+=("${line#*$'\t'}")
                      _rexkeep_setenv "${line#*$'\t'}" ||
                        typeset -g _rexkeep_envfail="${${line#*$'\t'}%%=*} could not be set" ;;
+      over$'\t'*)    _rexkeep_over+=("${line#*$'\t'}") ;;
       venv$'\t'*)    typeset -g _rexkeep_venv="${line#*$'\t'}" ;;
     esac
   done
@@ -345,14 +361,19 @@ _rexkeep_precmd() {
   # the user's $! and job table are left alone.
   # Numbered, because the saves of two quick prompts may finish in either
   # order, and the later prompt's must be the one that stays.
+  # The shell is named by more than its pid: one that replaced itself
+  # (exec zsh) has the same pid and starts counting again, and its saves
+  # must not be taken for older ones of the shell before.
   typeset -gi _rexkeep_seq
+  typeset -g _rexkeep_inst
+  : ${_rexkeep_inst:=$$.$RANDOM$RANDOM}
   (( _rexkeep_seq++ ))
   if [[ -n ${_rexkeep_base-} ]]; then
     unset _rexkeep_base
     export REXKEEP_BASED=$REX_BLOCK
-    ( "${REXKEEP_BIN:-rexkeep}" snap --env-base --seq "$$:$_rexkeep_seq" "$REX_BLOCK" </dev/null &>/dev/null & )
+    ( "${REXKEEP_BIN:-rexkeep}" snap --env-base --seq "$_rexkeep_inst:$_rexkeep_seq" "$REX_BLOCK" </dev/null &>/dev/null & )
   else
-    ( "${REXKEEP_BIN:-rexkeep}" snap --env --seq "$$:$_rexkeep_seq" "$REX_BLOCK" </dev/null &>/dev/null & )
+    ( "${REXKEEP_BIN:-rexkeep}" snap --env --seq "$_rexkeep_inst:$_rexkeep_seq" "$REX_BLOCK" </dev/null &>/dev/null & )
   fi
 }
 add-zsh-hook preexec _rexkeep_preexec

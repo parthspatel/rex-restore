@@ -157,6 +157,7 @@ if [ -n "$_rexkeep_fresh" ] && [ -d "$_rexkeep_dir" ]; then
           _rexkeep_envfail=${_rexkeep_line#*	}
           _rexkeep_envfail="${_rexkeep_envfail%%=*} could not be set"
         } ;;
+      over"	"*) _rexkeep_over="${_rexkeep_over-} ${_rexkeep_line#*	}" ;;
       venv"	"*) _rexkeep_venv=${_rexkeep_line#*	} ;;
       prefill"	"*) _rexkeep_cmd=${_rexkeep_line#*	} _rexkeep_run=0 ;;
       auto"	"*) _rexkeep_cmd=${_rexkeep_line#*	} _rexkeep_run=1 ;;
@@ -188,46 +189,56 @@ _rexkeep_put_cmd() {
 # Record the command about to run. "running" exists only while a command is
 # in flight, so finding it after a restart means the server died under it.
 #
-# bash does not hand the typed line to anyone. The last history entry is the
-# typed line, unless the line was kept out of the history (a leading space,
-# a repeat, HISTIGNORE): then it is an earlier command, and recording it
-# would offer the wrong command after a restart. BASH_COMMAND, the first
-# plain command of the line as bash is about to run it, tells the two apart.
+# bash does not hand the typed line to anyone. The newest history entry is
+# the typed line if it is newer than the one there at the last prompt.
+# Without a new entry, the line was a repeat the history skips, or was kept
+# out of it (a leading space, HISTIGNORE), or what runs is no line of the
+# user's at all: a trap, a key binding, a later command of the prompt. Then
+# BASH_COMMAND, the plain command bash is about to run, decides: only a line
+# that begins with it, or a loop or the like that holds it, is taken.
+# Recording the wrong line would offer the wrong command after a restart.
 _rexkeep_histno=
+_rexkeep_hist() {
+  local entry
+  entry=$(HISTTIMEFORMAT='' builtin history 1 2>/dev/null)
+  entry=${entry#"${entry%%[![:space:]]*}"}
+  _rexkeep_histno=${entry%%[!0-9]*}
+}
+# $1, if set, says the caller knows this is a line the user ran, and $2 is
+# that line if the caller has it (bash-preexec). Returns 1 when what is
+# about to run is not a line of the user's.
 _rexkeep_record() {
   [ -e "$_rexkeep_root/disabled" ] && return 0
-  local entry num text='' was=$_rexkeep_histno full first REPLY
+  local entry num text='' was=$_rexkeep_histno full user=${1-} REPLY
   entry=$(HISTTIMEFORMAT='' builtin history 1 2>/dev/null)
   entry=${entry#"${entry%%[![:space:]]*}"}
   num=${entry%%[!0-9]*}
   if [ -n "$num" ]; then
-    _rexkeep_histno=$num
     # After the number: "*" or a space, one more space, then the line.
     text=${entry#"$num"}
     text=${text#?}
     text=${text# }
   fi
-  case $text in ' '*|*$'\n'*) text= ;; esac
-  if [ -n "$text" ]; then
+  if [ -n "$user" ]; then
+    [ -z "${2-}" ] || text=$2
+  elif [ "$num" != "$was" ] || ! shopt -qo history; then
+    # A new entry: the line. (With the history turned off nothing can be
+    # recorded, and every command counts as the user's.)
+    user=1
+  elif [ -n "$text" ]; then
     _rexkeep_expand "$text"
     full=$REPLY
     _rexkeep_squeeze "$BASH_COMMAND"
-    if [ "$num" = "$was" ]; then
-      # No new entry. A repeat of the last line starts with the same
-      # command, and goes on, if at all, with what joins it to the next;
-      # anything else was kept out of the history, and stays out of here.
+    if [ -n "$REPLY" ]; then
       case $full in
-        "$REPLY"|"$REPLY"[\;\&\|]*|"$REPLY "[\;\&\|]*) ;;
-        *) text= ;;
-      esac
-    else
-      first=${full%% *}
-      case $first in
-        '!'|'{'|'('*|'[['|time|if|while|until|for|case|select|function|coproc) ;;
-        *) [ "$first" = "${REPLY%% *}" ] || text= ;;
+        "$REPLY"|"$REPLY"[\;\&\|]*|"$REPLY "[\;\&\|]*) user=1 ;;
+        '! '*|'{ '*|'('*|'[[ '*|'time '*|'if '*|'while '*|'until '*|'for '*|'case '*|'select '*|'function '*|'coproc '*)
+          case $full in *"$REPLY"*) user=1 ;; esac ;;
       esac
     fi
   fi
+  [ -n "$user" ] || return 1
+  _rexkeep_histno=$num
   if [ -n "$_rexkeep_cmd" ]; then
     # Nothing has been offered at the prompt yet, so this command was not
     # typed in answer to it: Rex is resuming a program in this pane. The
@@ -239,7 +250,11 @@ _rexkeep_record() {
     # has been either run or passed over.
     command rm -f -- "$_rexkeep_dir/pending" "$_rexkeep_dir/declined" 2>/dev/null
   fi
-  [ -n "$text" ] || return 1
+  # A line with a leading space is left out, as in the history, and so is
+  # one of several lines.
+  case $text in ''|' '*|*$'\n'*) return 0 ;; esac
+  _rexkeep_expand "$text"
+  full=$REPLY
   _rexkeep_squeeze "$text"
   [ "$full" = "$REPLY" ] || text="$text
 $full"
@@ -247,31 +262,27 @@ $full"
   return 0
 }
 
-# The DEBUG trap runs before every command, also those of the prompt and of
-# key bindings. Only the first one after a prompt is a line the user ran.
-# _rexkeep_ready, the last thing a prompt runs, says that the next is. Where
-# a later line of .bashrc has added to the prompt after it, those commands
-# are known by their text; for what is left, the next few commands are
-# looked at, not only the first.
+# The DEBUG trap runs before every command, also those of the prompt, of
+# traps and of key bindings. _rexkeep_ready, the last thing a prompt runs,
+# says that a line of the user's may come next; _rexkeep_record tells such a
+# line from the rest. What is not one is passed over, a few times: a line
+# kept out of the history is not looked at command by command for ever.
 _rexkeep_ready=0
-_rexkeep_ready() { _rexkeep_ready=3; }
+_rexkeep_ready() { _rexkeep_hist; _rexkeep_ready=8; }
 _rexkeep_debug() {
   if [ "$_rexkeep_ready" -gt 0 ] && [ "$BASH_SUBSHELL" = 0 ] && [ "${#FUNCNAME[@]}" -le 1 ] &&
     [ -z "${COMP_LINE-}${COMP_POINT-}${READLINE_POINT-}" ]; then
     case $BASH_COMMAND in
       _rexkeep_*) ;;
-      *)
-        case ${PROMPT_COMMAND[*]-} in
-          *"$BASH_COMMAND"*) ;;
-          *) if _rexkeep_record; then _rexkeep_ready=0; else _rexkeep_ready=$((_rexkeep_ready - 1)); fi ;;
-        esac ;;
+      *) if _rexkeep_record; then _rexkeep_ready=0; else _rexkeep_ready=$((_rexkeep_ready - 1)); fi ;;
     esac
   fi
   # Leaves $_ as the command before found it.
   : "$1"
 }
-# For bash-preexec, which knows by itself which command is the user's.
-_rexkeep_preexec() { _rexkeep_record; }
+# For bash-preexec, which knows by itself which command is the user's, and
+# hands over the line.
+_rexkeep_preexec() { _rexkeep_record sure "${1-}"; }
 
 # When the server dies the pane hangs up and bash leaves without another
 # prompt. Note when: how long the server lived after a command started is
@@ -308,10 +319,8 @@ _rexkeep_install() {
     _rexkeep_recorder=none
   fi
   [ -n "$(trap -p HUP)" ] || trap '_rexkeep_hup' HUP
-  local entry item
-  entry=$(HISTTIMEFORMAT='' builtin history 1 2>/dev/null)
-  entry=${entry#"${entry%%[![:space:]]*}"}
-  _rexkeep_histno=${entry%%[!0-9]*}
+  local item
+  _rexkeep_hist
   # The question is asked once.
   case "$(declare -p PROMPT_COMMAND 2>/dev/null)" in
     "declare -a"*)
@@ -364,6 +373,14 @@ _rexkeep_ready'
 # that stopped the wait, which is how that key still does what it normally
 # does.
 _rexkeep_offer() {
+  # A line that is already waiting (typed while the shell was starting, or
+  # sent by Rex to resume a program) is read before the terminal's reply,
+  # which would then go to the program that line starts. Do not ask now;
+  # the next prompt does, if the offer still stands.
+  if IFS= read -r -t 0 </dev/tty 2>/dev/null; then
+    _rexkeep_asked=
+    return 0
+  fi
   bind '"\e[0n": "\e[7577;1~\e[7577;2~"' 2>/dev/null || return 0
   bind -x '"\e[7577;1~": _rexkeep_fill' 2>/dev/null || return 0
   bind -x '"\e[7577;2~": :' 2>/dev/null || return 0
@@ -443,6 +460,18 @@ _rexkeep_fill() {
     if [ "$run" = 0 ]; then
       _rexkeep_declined "$cmd"
       case $key in
+        ''|[[:cntrl:]]*) ;;
+        *)
+          # A letter is the start of something the user is typing, perhaps
+          # without looking. It must not be typed onto the end of the saved
+          # command, where the next Enter would run the two as one line.
+          # The line is theirs; the saved command is named and kept in
+          # reach.
+          READLINE_LINE='' READLINE_POINT=0
+          builtin history -s -- "$cmd"
+          _rexkeep_say "was running: $cmd (the Up arrow brings it back)" ;;
+      esac
+      case $key in
         $'\003'*) key= ;;
         $'\033[200~'*) ;;
         ?*[$'\n\r']*)
@@ -450,7 +479,8 @@ _rexkeep_fill() {
           # one. Only its first line is typed; no line of it is run.
           key=${key%%[$'\n\r']*} ;;
       esac
-      # The keys are typed after the command by the second step.
+      # The keys are typed by the second step, after the command where it
+      # is still in the line.
       while [ -n "$key" ]; do
         more=${key:0:1} key=${key:1}
         case $more in
@@ -469,6 +499,10 @@ _rexkeep_fill() {
 }
 
 _rexkeep_cwd=
+# The shell is named by more than its pid: one that replaced itself (exec
+# bash) has the same pid and starts counting again, and its saves must not
+# be taken for older ones of the shell before.
+_rexkeep_inst=$$.$RANDOM$RANDOM
 _rexkeep_seq=0
 _rexkeep_prompts=0
 _rexkeep_precmd() {
@@ -490,12 +524,17 @@ _rexkeep_precmd() {
   if [ "$_rexkeep_prompts" = 0 ]; then
     _rexkeep_prompts=1
     _rexkeep_install
-  elif [ "$_rexkeep_prompts" = 1 ]; then
-    _rexkeep_prompts=2
-    # Where no command can be recorded, a second prompt is all there is to
-    # say that the user has moved on from the command offered at the start.
-    [ "$_rexkeep_recorder" != none ] ||
-      command rm -f -- "$_rexkeep_dir/pending" "$_rexkeep_dir/declined" 2>/dev/null
+  else
+    # What is in the history now was there before the next line is typed.
+    _rexkeep_hist
+    if [ "$_rexkeep_prompts" = 1 ]; then
+      _rexkeep_prompts=2
+      # Where no command can be recorded, a second prompt is all there is
+      # to say that the user has moved on from the command offered at the
+      # start.
+      [ "$_rexkeep_recorder" != none ] ||
+        command rm -f -- "$_rexkeep_dir/pending" "$_rexkeep_dir/declined" 2>/dev/null
+    fi
   fi
   # Written here and not when the hook loads: a later line of .bashrc may
   # replace PROMPT_COMMAND, and the daemon must then treat the pane as one
@@ -531,6 +570,12 @@ _rexkeep_precmd() {
 $("${REXKEEP_BIN:-rexkeep}" direnv-names 2>/dev/null)
 "
       fi
+      case " ${_rexkeep_over-} " in
+        *" $name "*)
+          # A value the pane had set over direnv's goes over it again.
+          _rexkeep_setenv "$pair" || _rexkeep_envfail="$name could not be set"
+          continue ;;
+      esac
       case $under in
         *"
 $pair
@@ -544,7 +589,7 @@ $name="*) _rexkeep_envfail="direnv has set $name for this directory" ;;
     done <<EOT
 $_rexkeep_env
 EOT
-    _rexkeep_env=
+    _rexkeep_env= _rexkeep_over=
   fi
   if [ -n "$_rexkeep_venv" ]; then
     [ -r "$_rexkeep_venv/bin/activate" ] && . "$_rexkeep_venv/bin/activate"
@@ -556,9 +601,9 @@ EOT
   if [ -n "$_rexkeep_base" ]; then
     _rexkeep_base=
     export REXKEEP_BASED=$REX_BLOCK
-    ( "${REXKEEP_BIN:-rexkeep}" snap --env-base --seq "$$:$_rexkeep_seq" "$REX_BLOCK" </dev/null >/dev/null 2>&1 & )
+    ( "${REXKEEP_BIN:-rexkeep}" snap --env-base --seq "$_rexkeep_inst:$_rexkeep_seq" "$REX_BLOCK" </dev/null >/dev/null 2>&1 & )
   else
-    ( "${REXKEEP_BIN:-rexkeep}" snap --env --seq "$$:$_rexkeep_seq" "$REX_BLOCK" </dev/null >/dev/null 2>&1 & )
+    ( "${REXKEEP_BIN:-rexkeep}" snap --env --seq "$_rexkeep_inst:$_rexkeep_seq" "$REX_BLOCK" </dev/null >/dev/null 2>&1 & )
   fi
   if [ -n "$_rexkeep_cmd" ]; then
     if [ -z "$_rexkeep_can_fill" ]; then
@@ -574,10 +619,22 @@ EOT
       # once. The answer went to that program: ask once more.
       _rexkeep_again=1
       _rexkeep_offer
+    elif [ -z "$_rexkeep_foreign" ] && [ -z "$_rexkeep_again" ]; then
+      # An empty line was entered before the command could be offered:
+      # Enter, typed while the shell was starting, came in ahead of the
+      # terminal's reply, or was waiting when the question would have been
+      # asked. Nothing has run. The reply is still to come, or the question
+      # is asked now.
+      _rexkeep_again=1
+      [ -n "$_rexkeep_asked" ] || _rexkeep_offer
     else
-      # The pane has moved on.
-      [ -z "$_rexkeep_foreign" ] || [ -n "$_rexkeep_again" ] ||
-        command rm -f -- "$_rexkeep_dir/pending" 2>/dev/null
+      # The pane has moved on, or the terminal does not answer.
+      if [ -n "$_rexkeep_foreign" ]; then
+        [ -n "$_rexkeep_again" ] || command rm -f -- "$_rexkeep_dir/pending" 2>/dev/null
+      else
+        builtin history -s -- "$_rexkeep_cmd"
+        _rexkeep_say "was running: $_rexkeep_cmd (the Up arrow brings it back)"
+      fi
       _rexkeep_cmd='' _rexkeep_note='' _rexkeep_asked=''
     fi
   elif [ -n "$_rexkeep_bound" ] && [ "$_rexkeep_prompts" = 2 ]; then
@@ -587,7 +644,7 @@ EOT
   if [ "$_rexkeep_recorder" = trap ]; then
     # Where _rexkeep_ready was not last, it is from the next prompt on;
     # for this one, say so here.
-    _rexkeep_last || _rexkeep_ready=3
+    _rexkeep_last || _rexkeep_ready=8
   fi
   return $st
 }

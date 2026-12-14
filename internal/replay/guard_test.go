@@ -394,3 +394,46 @@ func TestGuardDoesNotStartWhatWasOnlyOffered(t *testing.T) {
 		t.Fatalf("a command allowed at the last restart is held: %s", why)
 	}
 }
+
+// From a review: allowed once; then, after a short run, only offered (a
+// rules file that could not be read just then), which the guard is not asked
+// about. The note of the earlier start must not let it run from "pending".
+func TestGuardForgetsAnAllowanceAfterAnUnjudgedOffer(t *testing.T) {
+	dir := t.TempDir()
+	if ok, why := DefaultGuard.Allow(dir, ranFor("kubectl logs -f x", run1.Started, time.Hour), run2, 1); !ok {
+		t.Fatal(why)
+	}
+	Unjudged(dir) // the restart at which it was only offered
+	if ok, _ := DefaultGuard.Allow(dir, Result{Replayed: true, Running: "kubectl logs -f x"}, run3, 1); ok {
+		t.Fatal("a command that was only offered at the last restart was started")
+	}
+}
+
+// From the end-to-end suite: a server that is back within a tenth of a second
+// is up before the old shell has noted its end, and that note does not count.
+// The daemon's note of when the server went away then says how long the
+// command ran.
+func TestGuardUsesTheServersEndWhenThePaneLeftNothing(t *testing.T) {
+	for name, stamp := range map[string]time.Duration{"no stamp": 0, "late stamp": time.Hour} {
+		root := t.TempDir()
+		dir := filepath.Join(root, "blocks", "b")
+		os.MkdirAll(dir, 0o700)
+		start := run2.Started.Add(-10 * time.Minute)
+		res := ranFor("k9s", start, stamp)
+		res.SeenAt = start.Add(-time.Second) // captured at the prompt, before it started
+		if ok, _ := DefaultGuard.Allow(dir, res, run2, 1); ok {
+			t.Fatalf("%s: setup: started without any sign of life", name)
+		}
+		os.Remove(ledgerPath(dir))
+		NoteServerEnd(root, run1.Instance, start.Add(9*time.Minute))
+		if ok, why := DefaultGuard.Allow(dir, res, run2, 1); !ok {
+			t.Errorf("%s: held although the server lived 9 min after the start: %s", name, why)
+		}
+		// A server that went away soon after is still a reason to hold.
+		os.Remove(ledgerPath(dir))
+		NoteServerEnd(root, run1.Instance, start.Add(5*time.Second))
+		if ok, why := DefaultGuard.Allow(dir, res, run2, 1); ok || !strings.Contains(why, "5 s") {
+			t.Errorf("%s: the server died 5 s in: ok=%v why=%q", name, ok, why)
+		}
+	}
+}

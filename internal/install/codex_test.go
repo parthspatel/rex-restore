@@ -215,3 +215,77 @@ func TestCodexHookSaysNothingAboutALinkWithoutTheEntry(t *testing.T) {
 		t.Errorf("%v %q", err, out.String())
 	}
 }
+
+// From a review: install, uninstall, install. The second install finds no
+// entry of rexkeep's, and must still not replace the backup with the file
+// rexkeep itself rewrote.
+func TestCodexHookBackupSurvivesAReinstall(t *testing.T) {
+	home := t.TempDir()
+	path := CodexHooksPath(home)
+	os.MkdirAll(filepath.Dir(path), 0o700)
+	os.WriteFile(path, []byte(codexExisting), 0o644)
+	var out bytes.Buffer
+	for _, remove := range []bool{false, true, false} {
+		if err := CodexHook(home, "/bin/rexkeep", remove, &out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if backup, _ := os.ReadFile(path + ".rexkeep-backup"); string(backup) != codexExisting {
+		t.Errorf("the backup is not the file as the user wrote it:\n%s", backup)
+	}
+}
+
+// From a review: what the user adds to rexkeep's entry stays through an
+// update, where only the command changes, and is not lost with a removal.
+func TestCodexHookKeepsWhatTheUserAddedToItsEntry(t *testing.T) {
+	home := t.TempDir()
+	path := CodexHooksPath(home)
+	os.MkdirAll(filepath.Dir(path), 0o700)
+	edited := `{"hooks": {"SessionStart": [
+  {"matcher": "startup|resume", "hooks": [{"type": "command", "command": "'/old/rexkeep' report --agent codex", "timeout": 5}]},
+  {"hooks": [{"type": "command", "command": "after"}]}
+]}}` + "\n"
+	os.WriteFile(path, []byte(edited), 0o644)
+	var out bytes.Buffer
+	if err := CodexHook(home, "/new/rexkeep", false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "updated") {
+		t.Errorf("message: %q", out.String())
+	}
+	var doc struct {
+		Hooks struct {
+			SessionStart []struct {
+				Matcher string
+				Hooks   []struct {
+					Command string
+					Timeout int
+				}
+			}
+		}
+	}
+	data, _ := os.ReadFile(path)
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	ss := doc.Hooks.SessionStart
+	if len(ss) != 2 || ss[0].Matcher != "startup|resume" || ss[0].Hooks[0].Timeout != 5 ||
+		ss[0].Hooks[0].Command != CodexCommand("/new/rexkeep") || ss[1].Hooks[0].Command != "after" {
+		t.Errorf("after the update:\n%s", data)
+	}
+	if bin, found := CodexHookBinary(home); !found || bin != "/new/rexkeep" {
+		t.Errorf("CodexHookBinary = %q, %v", bin, found)
+	}
+	// Removal takes the settings with the entry, and keeps the file as it was.
+	before, _ := os.ReadFile(path)
+	out.Reset()
+	if err := CodexHook(home, "/new/rexkeep", true, &out); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _ := os.ReadFile(path + ".rexkeep-removed"); string(kept) != string(before) || !strings.Contains(out.String(), ".rexkeep-removed") {
+		t.Errorf("the file as it was before the removal was not kept; message %q", out.String())
+	}
+	if data, _ := os.ReadFile(path); strings.Contains(string(data), "rexkeep") || !strings.Contains(string(data), "after") {
+		t.Errorf("after the removal:\n%s", data)
+	}
+}

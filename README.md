@@ -67,7 +67,9 @@ When the server stops under a running command, rexkeep looks the command up in a
 | `auto` | Run again by itself after a 2-second wait that any key stops | `k9s`, `kubefwd`, `stern`, `kubectl port-forward`, `kubectl logs`, `kubectl proxy`; add more with your own rules |
 
 A command that runs by itself is first shown at the prompt with "resuming in 2 s - any key
-cancels". A key stops it and leaves the command in the line; Enter runs it at once.
+cancels". Enter runs it at once. Any other key stops it: an editing key (an arrow, Backspace,
+Ctrl-C) leaves the command in the line, and a letter or digit starts your own line with it,
+with the command one Up arrow away in the history.
 `REXKEEP_AUTO_DELAY` sets the seconds (0 for no wait). A command you stopped this way is
 offered, not run, at the next restart too, until you have run something in that pane.
 
@@ -127,9 +129,12 @@ into: for a function `kl`, add a rule `auto kl`.
 `rexkeep policy -- <command>` prints what a command would get;
 `rexkeep policy --expanded '<expanded>' -- <command>` does so for an aliased line.
 
-A rule may name a wrapper: `prefill sudo kubefwd` holds `sudo kubefwd …` back while plain
-`kubefwd` still runs by itself, and `none sudo` never offers any `sudo` line again. Text after
-a `#` word on a rule's line is a comment.
+A rule may name a wrapper: `prefill sudo kubefwd` holds `sudo kubefwd …` back (with options
+between the two as well, `sudo -E kubefwd …`) while plain `kubefwd` still runs by itself, and
+`none sudo` never offers any `sudo` line again. A wrapper rule only ever makes a line more
+careful: `auto sudo` does not bring back `sudo rm …` or `sudo claude`. `none` rules are also
+looked for inside `sh -c '…'`, `$(…)` and backticks. Text after a `#` word on a rule's line is
+a comment.
 
 A command also does not run by itself when the pane is not as it was: its directory is gone,
 or one of its variables could not be put back (see below). It is put at the prompt with the
@@ -175,9 +180,9 @@ the prompt or runs it:
   frozen into restored panes.
 - **Unset counts too.** A variable `.zshrc` sets and the pane unset is unset again.
 - **direnv keeps its own.** What is saved is the pane's value underneath whatever direnv has
-  set for the current directory, and on restore direnv's value is not replaced. If the pane
-  had overridden a variable direnv sets, the override is not put back: the pane's command is
-  then put at the prompt with the reason, not run.
+  set for the current directory, and on restore direnv's value is not replaced. The one
+  exception is a variable the pane itself had set over direnv's value: that value is set
+  again once direnv has loaded, as it was.
 - **A value is set, never run.** `$(…)` and backticks in a value stay text.
 - **A value that is not saved** (a proxy address with a password in it, a value with a line
   break) cannot come back either. If the pane had given a variable such a value, the pane
@@ -224,7 +229,10 @@ lists the pane's resume records with Rex's verdict on each.
 `~/.codex/hooks.json`: `rexkeep report --agent codex`. At the start of a session it tells Rex
 that `codex resume <session id>` brings the session back, which Rex's own Codex rule trusts.
 Nothing else in the file is changed, the file as it was before the first change is kept as
-`hooks.json.rexkeep-backup`, and `rexkeep uninstall --codex-hook` takes the hook out. The hook
+`hooks.json.rexkeep-backup` (written once, never overwritten), and
+`rexkeep uninstall --codex-hook` takes the hook out. If you had added something to rexkeep's
+entry, installing again keeps it, and uninstalling saves the entry as
+`hooks.json.rexkeep-removed`. The hook
 names rexkeep by the path it has on `PATH`, so an upgrade does not break it; `rexkeep doctor`
 says so if the program it names is gone. It reports only a Codex that is a conversation in the
 foreground of its pane, not `codex exec` in a script or a server an editor starts. If the
@@ -289,9 +297,14 @@ State is kept in `~/Library/Application Support/rexkeep` on macOS and
   running `rex` for each question, as is every server when `REXKEEP_TRANSPORT=cli` is set.
   `rexkeep doctor` says which of the two is in use. A connection that gets no answer within
   five seconds, or falls far behind on events, is closed and opened again, and the panes are
-  listed afresh.
+  listed afresh; what the daemon knows about that server run is kept. If the socket is there
+  and cannot be used, the daemon goes on through `rex` and tries the socket again now and
+  then. `REX_SERVER` or `REXKEEP_SERVER` may name the socket as `unix:///path` or as a plain
+  absolute path.
 - Of a long scrollback only the end is read: Rex says how long the whole is, and rexkeep asks
-  for the last 600 kB of it.
+  for the last 600 kB of it. If cleaning leaves less of that than the limits allow (output
+  full of links, say), it reads again from further back. What it read is checked against the
+  length Rex gave; a capture that does not add up is dropped and the saved one stays.
 - Panes that are in no window (detached) are saved like any other when the socket is in use.
   Over the `rex` command they are not seen until they are placed in a window again.
 - rexkeep never creates, moves or closes anything in Rex, never starts a server, and never

@@ -13,11 +13,12 @@ func TestSocket(t *testing.T) {
 		"unix:///Users/me/Library/Application%20Support/rex/server.sock": "/Users/me/Library/Application Support/rex/server.sock",
 		"unix://relative/s.sock": "", // a host part: not a path on this machine
 		"unix:relative.sock":     "",
+		"/tmp/rk/s.sock":         "/tmp/rk/s.sock", // rex takes a plain path as well
+		"relative/s.sock":        "",
 		"studio":                 "", // a host's label
 		"example.com:7777":       "",
 		"https://example.com":    "",
 		"tcp://127.0.0.1:7777":   "",
-		"/tmp/rk/s.sock":         "", // rex itself would read this as a label
 	} {
 		path, named := (&Client{Server: server}).Socket()
 		if path != want || named != (want != "") {

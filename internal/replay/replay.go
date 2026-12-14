@@ -108,7 +108,7 @@ func Settle(blockDir string, since time.Time) (bool, error) {
 			// environment knows nothing about it: what the generation before
 			// had saved still holds.
 			if !exists(filepath.Join(live, "env_base")) {
-				for _, name := range []string{"env", "env_base"} {
+				for _, name := range []string{"env", "env_over", "env_base"} {
 					_ = os.Rename(filepath.Join(restored, name), filepath.Join(live, name))
 				}
 			}
@@ -128,7 +128,8 @@ func Settle(blockDir string, since time.Time) (bool, error) {
 			// had taken its baseline.
 			if exists(filepath.Join(live, "env_base")) {
 				_ = os.Remove(filepath.Join(restored, "env"))
-				names = append(names, "env", "env_base")
+				_ = os.Remove(filepath.Join(restored, "env_over"))
+				names = append(names, "env", "env_over", "env_base")
 			}
 			for _, name := range names {
 				if exists(filepath.Join(live, name)) {

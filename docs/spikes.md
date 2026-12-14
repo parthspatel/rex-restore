@@ -195,6 +195,14 @@ Checked against a throwaway Rex 1.0.1 server (API revision 31) with rexkeep's ow
   data with `eof: true`.
 - **`blob_read` at an arbitrary offset** starts mid-line and can start inside an escape
   sequence (`[0m…`). The tail read drops everything up to the first line break.
+- **A `blob_read` that starts inside a character** returns U+FFFD for each byte left of it
+  (offset inside `é`: `"\ufffdllo"`), three bytes of text for one of output. **A reply always
+  ends between two characters** (`max_bytes` 3 to 5 at a `✓` returns one `✓`), and returns at
+  least one. A read from a character boundary to the end has exactly `total - offset` bytes.
+  The tail read therefore moves a start that shows U+FFFD forward a byte at a time, and
+  checks the length at the end.
+- **`rex` takes a plain absolute path** for a unix socket, in `-S` and in `REX_SERVER`, and
+  reports it as `unix://…`.
 - **`max_bytes` counts the JSON-encoded size**, where an ESC is six bytes, so a tail read can
   stop short of the end; the read goes on until `eof`.
 
@@ -220,3 +228,21 @@ Not checked: a server that speaks a newer revision than 31 (the hello asks for 3
 a server translates, and replay stays off as before), a server reached over TCP or Tailscale
 (the `rex` command is used), and Linux, where Rex's default socket path is not known to rexkeep
 and the socket is used only when `REX_SERVER` or `REXKEEP_SERVER` names it.
+
+### After the reviews of phases 5 and 6 (2026-12-14)
+
+Two review runs (24 and 14 findings, all but two confirmed) were worked through; each fix has a
+test, and the bash cases were checked to fail against the hook as it was. Running the
+end-to-end suite on the fixes found two more things, which unit and pty tests could not:
+
+- **zsh: clearing the message and setting a new one in the same widget** (`zle -M ''`, then a
+  changed `BUFFER`, then `zle -M text`) left the prompt drawn one row too high on the real
+  screen, over the divider. The pty driver reads the byte stream, not the screen, and passed.
+  The hook now sets the one message.
+- **A server that is back within a tenth of a second** is up before the old shell has noted
+  its end, so that note does not count, and a full-screen program (tmux) leaves no capture
+  after its start either: the guard then held a session that had run for a long time. Where
+  the daemon noted when the server went away, that time now ends the command's life.
+
+`TestCountdownKeys` case `direnv-same` failed once while a review run kept the machine busy
+and passed in every run since: a timing limit in the driver, not seen again.

@@ -15,14 +15,16 @@ import (
 //
 //	live/env_base  the allowed variables at the shell's first prompt
 //	live/env       the allowed variables whose value differs from the baseline
+//	live/env_over  those of them that were showing over a value of direnv's
 //	env_applied    names a restore gave the shell before that first prompt
 //	env.seq        which prompt's save was written last
 //
-// In both files in live/, a name alone on a line is a variable with a value
+// In env_base and env, a name alone on a line is a variable with a value
 // that is not saved. In env it means the pane gave it that value: it cannot
-// be put back, and the pane is then not as it was.
+// be put back, and the pane is then not as it was. In env_base a mark of the
+// value follows the name ("NAME:1f3a"), by which a later change is seen.
 //
-// The two files in live/ move to restored/ with the rest of the generation.
+// The files in live/ move to restored/ with the rest of the generation.
 
 // Save records the pane's variables. environ is the environment of the
 // pane's shell. With base set, it first takes the baseline: this is done once
@@ -36,7 +38,8 @@ import (
 // and one that finds no baseline yet waits a moment for the one that takes
 // it, so that a quick second prompt is not lost. seq, "<shell pid>:<prompt
 // number>" or empty, puts them in order: a Save from an earlier prompt of
-// the same shell than the last one written does nothing.
+// the same shell than the last one written does nothing, or, if it is the
+// one that takes the baseline, only that.
 func Save(blockDir string, environ, user []string, base bool, seq string) error {
 	live := filepath.Join(blockDir, "live")
 	if err := os.MkdirAll(live, 0o700); err != nil {
@@ -74,12 +77,15 @@ func save(blockDir, live string, environ, user []string, base bool, seq string) 
 		return false, err
 	}
 	seqPath := filepath.Join(blockDir, "env.seq")
-	if seq != "" && !base {
-		if last, err := os.ReadFile(seqPath); err == nil && older(seq, strings.TrimSpace(string(last))) {
-			return true, nil
-		}
+	late := false
+	if last, err := os.ReadFile(seqPath); seq != "" && err == nil {
+		late = older(seq, strings.TrimSpace(string(last)))
 	}
-	cur, unknown := Pick(environ, user)
+	if late && !base {
+		return true, nil
+	}
+	p := pick(environ, user)
+	cur, unknown := p.own, p.unknown
 	if base {
 		baseline := map[string]string{}
 		for n, v := range cur {
@@ -103,10 +109,15 @@ func save(blockDir, live string, environ, user []string, base bool, seq string) 
 		// has done its work, and a crash in between repeats this step.
 		// With the names whose value at this point is not one to save:
 		// such a value seen later is then nothing the pane did.
-		if err := write(filepath.Join(live, "env_base"), append(Encode(baseline), encodeOdd(unknown)...)); err != nil {
+		if err := write(filepath.Join(live, "env_base"), append(Encode(baseline), encodeMarked(unknown, p.marks)...)); err != nil {
 			return false, err
 		}
 		_ = os.Remove(applied)
+		if late {
+			// A later prompt of this shell has saved already. What it
+			// wrote stays: this environment is older than that one.
+			return true, nil
+		}
 	}
 	data, err := os.ReadFile(filepath.Join(live, "env_base"))
 	if err != nil {
@@ -127,15 +138,37 @@ func save(blockDir, live string, environ, user []string, base bool, seq string) 
 	}
 	// Given a value in the pane that is not saved. It cannot be put back,
 	// and that has to be known at the restart.
+	//
+	// A value that was not saved at the baseline either is the pane's doing
+	// only if it is another one now, which its mark shows. A baseline from
+	// before marks were written has none: nothing is concluded then.
 	lost := map[string]bool{}
-	wasOdd := map[string]bool{}
-	for _, n := range Odd(data) {
-		wasOdd[n] = true
-	}
+	wasOdd := oddMarks(data)
 	for n := range unknown {
-		if !wasOdd[n] {
+		if m, was := wasOdd[n]; !was || m != "" && m != p.marks[n] {
 			lost[n] = true
 		}
+	}
+	// Had such a value at the baseline and has none now: unset in the pane.
+	for n := range wasOdd {
+		if _, has := cur[n]; !has && !unknown[n] && Allowed(n, user) {
+			changed[n] = ""
+		}
+	}
+	// Before env, which is what a reader looks for first.
+	over := map[string]bool{}
+	for n := range p.over {
+		if _, is := changed[n]; is {
+			over[n] = true
+		}
+	}
+	overPath := filepath.Join(live, "env_over")
+	if len(over) == 0 {
+		if err := os.Remove(overPath); err != nil && !os.IsNotExist(err) {
+			return false, err
+		}
+	} else if err := write(overPath, encodeOdd(over)); err != nil {
+		return false, err
 	}
 	path := filepath.Join(live, "env")
 	if len(changed) == 0 && len(lost) == 0 {
@@ -162,6 +195,10 @@ type Restored struct {
 	Unset []string
 	// Venv is a Python environment to activate, or empty.
 	Venv string
+	// Over are the names in Vars whose value the pane had set over one
+	// that direnv gives the directory. Such a value is set again over
+	// direnv's; any other gives way to it.
+	Over []string
 	// Dropped are saved variables that are not set again, each with the
 	// reason. A command must not run by itself in a pane that has lost one:
 	// it could reach a different cluster or account than before.
@@ -216,6 +253,17 @@ func Restore(blockDir string, user []string, userKnown, activateVenv bool) (Rest
 		default:
 			res.Vars = append(res.Vars, Var{n, v})
 			given = append(given, n)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(blockDir, "restored", "env_over")); err == nil {
+		over := map[string]bool{}
+		for _, n := range Odd(data) {
+			over[n] = true
+		}
+		for _, v := range res.Vars {
+			if over[v.Name] {
+				res.Over = append(res.Over, v.Name)
+			}
 		}
 	}
 	if len(given) == 0 {

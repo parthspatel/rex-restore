@@ -121,7 +121,7 @@ func start(nc net.Conn, deadline time.Time, o Options) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := ws.write(opText, hello); err != nil {
+	if err := ws.write(opText, hello, time.Time{}); err != nil {
 		return nil, err
 	}
 	// The welcome is always the server's first message.
@@ -186,17 +186,29 @@ func (c *Client) readLoop() {
 		if op != opText {
 			continue
 		}
+		if !json.Valid(raw) {
+			c.fail(errors.New("rexws: message is not JSON"))
+			return
+		}
+		// The type is read by itself first: a message of a type this client
+		// does not know is from a newer server and is skipped, whatever
+		// shape its other fields have.
+		var kind struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(raw, &kind) != nil || (kind.Type != "response" && kind.Type != "event") {
+			continue
+		}
 		var m struct {
-			Type    string          `json:"type"`
 			ID      string          `json:"id"`
 			Payload json.RawMessage `json:"payload"`
 			Error   *Error          `json:"error"`
 		}
 		if err := json.Unmarshal(raw, &m); err != nil {
-			c.fail(fmt.Errorf("rexws: message is not JSON: %w", err))
+			c.fail(fmt.Errorf("rexws: unexpected %s message: %w", kind.Type, err))
 			return
 		}
-		switch m.Type {
+		switch kind.Type {
 		case "response":
 			c.mu.Lock()
 			ch := c.waiting[m.ID]
@@ -222,7 +234,6 @@ func (c *Client) readLoop() {
 				return
 			}
 		}
-		// Any other type is from a newer server and is skipped.
 	}
 }
 
@@ -272,8 +283,12 @@ func (c *Client) Err() error {
 // request the server refuses returns an *Error and leaves the connection up.
 // A request that gets no response before ctx ends closes the connection: its
 // response would otherwise arrive later, into a client that may by then have
-// sent the same question again.
+// sent the same question again. A ctx that has ended before anything is sent
+// returns its error and leaves the connection up.
 func (c *Client) Call(ctx context.Context, method string, payload, out any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	c.mu.Lock()
 	if c.err != nil {
 		err := c.err
@@ -303,8 +318,9 @@ func (c *Client) Call(ctx context.Context, method string, payload, out any) erro
 		c.mu.Unlock()
 		return err
 	}
-	if err := c.c.write(opText, raw); err != nil {
-		c.fail(err)
+	by, _ := ctx.Deadline()
+	if err := c.c.write(opText, raw, by); err != nil {
+		c.fail(fmt.Errorf("rex %s: not sent: %w", method, err))
 		return c.Err()
 	}
 	select {

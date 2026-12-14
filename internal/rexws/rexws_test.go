@@ -2,15 +2,18 @@ package rexws
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -291,6 +294,10 @@ func TestBadFramesEndTheConnection(t *testing.T) {
 func TestUnknownMessagesAreSkipped(t *testing.T) {
 	c, s := pipe(t, Options{}, goodWelcome, echo)
 	_ = s.send(opText, []byte(`{"type":"something_new","payload":1}`))
+	// Fields that mean something else in a type this client does not know.
+	_ = s.send(opText, []byte(`{"type":"something_new","id":7,"error":"text"}`))
+	_ = s.send(opText, []byte(`{"type":7}`))
+	_ = s.send(opText, []byte(`[1,2]`))
 	_ = s.send(opBinary, []byte{1, 2, 3})
 	_ = s.send(opText, []byte(`{"type":"response","id":"999","payload":1}`)) // answers nothing
 	if err := c.Call(context.Background(), "after", nil, nil); err != nil {
@@ -307,6 +314,78 @@ func startErr(t *testing.T, play func(s *server) error) error {
 	go func() { _ = play(s) }()
 	_, err := start(a, time.Now().Add(300*time.Millisecond), Options{})
 	return err
+}
+
+func TestCallAfterTheContextEnded(t *testing.T) {
+	var calls atomic.Int32
+	c, _ := pipe(t, Options{}, goodWelcome, func(m string, p json.RawMessage) (any, *Error) {
+		calls.Add(1)
+		return echo(m, p)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := c.Call(ctx, "late", nil, nil); !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v", err)
+	}
+	// Nothing was sent, so nothing is out of step: the connection stays.
+	if err := c.Call(context.Background(), "after", nil, nil); err != nil {
+		t.Fatalf("the connection did not survive: %v", err)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("the server saw %d requests, want 1", n)
+	}
+}
+
+// A server that has stopped reading must not hold a caller, or the end of
+// the connection, for longer than the caller was willing to wait.
+func TestStuckWriteIsBoundedByTheCall(t *testing.T) {
+	a, b := net.Pipe()
+	s := &server{t: t, nc: b, br: bufio.NewReader(b), done: make(chan struct{})}
+	ready := make(chan error, 1)
+	go func() { ready <- s.accept(goodWelcome) }()
+	c, err := start(a, time.Now().Add(HandshakeTimeout), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-ready; err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close(); b.Close() })
+	// Nobody reads b from here on: on a pipe every write now waits.
+	began := time.Now()
+	errs := make(chan error, 3)
+	for i := 0; i < 3; i++ {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			errs <- c.Call(ctx, "stuck", nil, nil)
+		}()
+	}
+	for i := 0; i < 3; i++ {
+		select {
+		case err := <-errs:
+			if err == nil {
+				t.Error("a call that could not be sent returned no error")
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("a call is still waiting on a server that does not read")
+		}
+	}
+	select {
+	case <-c.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("the connection is still up")
+	}
+	if took := time.Since(began); took > 2*time.Second {
+		t.Errorf("giving up took %v", took)
+	}
+	// The frame that timed out may have gone out in part; nothing may
+	// follow it, not even a close frame.
+	b.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	rest, _ := io.ReadAll(b)
+	if n := bytes.Count(rest, []byte{0x88, 0x82}); n != 0 {
+		t.Errorf("a close frame followed a broken write: % x", rest)
+	}
 }
 
 func TestHandshakeFailures(t *testing.T) {

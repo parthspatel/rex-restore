@@ -93,6 +93,9 @@ func (c *Client) Socket() (path string, named bool) {
 		}
 		return filepath.Join(home, "Library/Application Support/rex/server.sock"), false
 	}
+	if filepath.IsAbs(c.Server) {
+		return c.Server, true // rex takes a plain path for a unix socket too
+	}
 	u, err := url.Parse(c.Server)
 	if err != nil || u.Scheme != "unix" || u.Host != "" || !filepath.IsAbs(u.Path) {
 		return "", false

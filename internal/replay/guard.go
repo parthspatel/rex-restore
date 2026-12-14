@@ -89,6 +89,14 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 				end = at
 			}
 		}
+		// The pane left nothing usable: its shell noted its end only after
+		// the next server was up (a restart within a tenth of a second
+		// does that), or not at all. The command was still the pane's
+		// running one, so it ran until the server went away, if the
+		// daemon saw when that was.
+		if !end.After(res.RunningAt) && died.After(res.RunningAt) {
+			end = died
+		}
 		switch life := end.Sub(res.RunningAt); {
 		case end.IsZero() || life <= 0:
 			led.Held = true
@@ -164,6 +172,14 @@ func Hold(blockDir, cmd string) error {
 		return err
 	}
 	return writeFile(ledgerPath(blockDir), data)
+}
+
+// Unjudged removes what the guard noted about the pane's command at an
+// earlier start. It is for a start at which the command was only offered and
+// the guard was not asked: a later start then treats the command as one that
+// was never allowed to run by itself.
+func Unjudged(blockDir string) {
+	_ = os.Remove(ledgerPath(blockDir))
 }
 
 // Forget drops what is remembered about the pane's command. Called when a

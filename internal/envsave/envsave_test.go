@@ -273,12 +273,21 @@ func TestValuesWithSomethingBeforeTheHost(t *testing.T) {
 		"redis://:s3cret@cache:6379/0":   false,
 		"https://ghp_xxx@github.com/o/r": false,
 		"http://me:pw@other:3128":        false,
+		// From a review: a slash in the password, a password named in the
+		// value, and no scheme at all.
+		"postgres://app:ab/cd@db/x":                false,
+		"postgres://db/x?user=a&password=hunter2":  false,
+		"Server=db;User Id=a;Password=hunter2":     false,
+		"app:hunter2@db:5432":                      false,
+		"/Users/me/.kube/config:/Users/me/.kube/b": true,
+		"us-east-1": true,
 	} {
 		if got := ValidValue(v); got != want {
 			t.Errorf("ValidValue(%q) = %v", v, got)
 		}
 	}
-	for _, n := range []string{"MYSQL_PWD", "AZURE_STORAGE_CONNECTION_STRING", "MY_JWT", "API_BEARER", "STRIPE_SK", "DB_CONN"} {
+	for _, n := range []string{"MYSQL_PWD", "AZURE_STORAGE_CONNECTION_STRING", "MY_JWT", "API_BEARER", "STRIPE_SK", "DB_CONN",
+		"SSHPASS", "PGPASS", "DBPASS", "DB_PW", "ROOTPW", "PASSCODE", "MY_SALT"} {
 		if !Never(n) {
 			t.Errorf("%s may be saved", n)
 		}
@@ -442,5 +451,92 @@ func TestRestoreDropsWhatCannotBeGivenBack(t *testing.T) {
 	back, _ = Restore(dir, nil, false, true)
 	if len(back.Vars) != 1 || back.Vars[0].Name != "MY_STAGE" || len(back.Dropped) != 1 {
 		t.Errorf("with an unreadable names file: %+v", back)
+	}
+}
+
+// From a review: the prompt counter starts again in a shell that replaced
+// itself, with the same pid. The hooks therefore send a name of the shell
+// instance, not the bare pid, and a save from another instance is never
+// taken for an older one.
+func TestSeqOfAnotherShellInstanceIsNotOlder(t *testing.T) {
+	dir := t.TempDir()
+	Save(dir, []string{"AWS_PROFILE=dev"}, nil, true, "100.111:1")
+	Save(dir, []string{"AWS_PROFILE=stage"}, nil, false, "100.111:57")
+	Save(dir, []string{"AWS_PROFILE=prod"}, nil, false, "100.222:1")
+	if got := env(t, dir, "live", "env")["AWS_PROFILE"]; got != "prod" {
+		t.Errorf("AWS_PROFILE = %q, want prod", got)
+	}
+}
+
+// From a review: the save that takes the baseline may come after the save
+// of a later prompt. It still takes the baseline, and leaves the newer save.
+func TestALateBaselineKeepsTheNewerSave(t *testing.T) {
+	dir := t.TempDir()
+	// A baseline left by the shell before, in the same pane.
+	Save(dir, []string{"AWS_PROFILE=dev"}, nil, true, "150.1:1")
+	Save(dir, []string{"AWS_PROFILE=prod"}, nil, false, "200.1:2")
+	Save(dir, []string{"AWS_PROFILE=dev"}, nil, true, "200.1:1")
+	if got := env(t, dir, "live", "env")["AWS_PROFILE"]; got != "prod" {
+		t.Errorf("AWS_PROFILE = %q, want prod", got)
+	}
+	if got := env(t, dir, "live", "env_base")["AWS_PROFILE"]; got != "dev" {
+		t.Errorf("baseline AWS_PROFILE = %q, want dev", got)
+	}
+}
+
+// From a review: a value that is not saved, already there at the baseline.
+// Another such value later, or none, is the pane's doing.
+func TestAnUnsavedValueThatChanges(t *testing.T) {
+	user := []string{"HTTPS_PROXY"}
+	a, b := "HTTPS_PROXY=http://u:p@proxy-a", "HTTPS_PROXY=http://u:p@proxy-b"
+	dir := t.TempDir()
+	Save(dir, []string{a}, user, true, "")
+	if base, _ := os.ReadFile(filepath.Join(dir, "live", "env_base")); strings.Contains(string(base), "proxy") {
+		t.Fatalf("the value is in the baseline: %s", base)
+	}
+	Save(dir, []string{a}, user, false, "")
+	if _, err := os.Stat(filepath.Join(dir, "live", "env")); err == nil {
+		t.Error("an unchanged value counts as changed")
+	}
+	Save(dir, []string{b}, user, false, "")
+	data, _ := os.ReadFile(filepath.Join(dir, "live", "env"))
+	if got := Odd(data); len(got) != 1 || got[0] != "HTTPS_PROXY" || strings.Contains(string(data), "proxy") {
+		t.Errorf("after a change: %q", data)
+	}
+	Save(dir, nil, user, false, "")
+	if v, has := env(t, dir, "live", "env")["HTTPS_PROXY"]; !has || v != "" {
+		t.Errorf("after unset: %q", func() []byte { d, _ := os.ReadFile(filepath.Join(dir, "live", "env")); return d }())
+	}
+}
+
+// From a review: the pane's own value showing over direnv's is told apart
+// from direnv's value showing over the pane's, and is set again as it was.
+func TestOwnValueOverDirenvs(t *testing.T) {
+	diff := func(p, n map[string]string) string { return "DIRENV_DIFF=" + direnvDiff(t, p, n) }
+	// Direnv's value (dev) is showing over the pane's (prod).
+	under := []string{"AWS_PROFILE=dev", diff(map[string]string{"AWS_PROFILE": "prod"}, map[string]string{"AWS_PROFILE": "dev"})}
+	// The pane's value (prod) is showing over direnv's (dev).
+	over := []string{"AWS_PROFILE=prod", diff(map[string]string{}, map[string]string{"AWS_PROFILE": "dev"})}
+	for name, c := range map[string]struct {
+		environ []string
+		want    bool
+	}{"direnv's on top": {under, false}, "the pane's on top": {over, true}} {
+		dir := t.TempDir()
+		Save(dir, nil, nil, true, "")
+		Save(dir, c.environ, nil, false, "")
+		if got := env(t, dir, "live", "env")["AWS_PROFILE"]; got != "prod" {
+			t.Fatalf("%s: saved %q, want prod", name, got)
+		}
+		_, err := os.Stat(filepath.Join(dir, "live", "env_over"))
+		if (err == nil) != c.want {
+			t.Errorf("%s: env_over present = %v", name, err == nil)
+		}
+		if err := os.Rename(filepath.Join(dir, "live"), filepath.Join(dir, "restored")); err != nil {
+			t.Fatal(err)
+		}
+		back, err := Restore(dir, nil, true, false)
+		if err != nil || len(back.Vars) != 1 || (len(back.Over) == 1) != c.want {
+			t.Errorf("%s: restored %+v, %v", name, back, err)
+		}
 	}
 }

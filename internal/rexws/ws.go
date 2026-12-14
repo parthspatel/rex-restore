@@ -36,6 +36,8 @@ const (
 	// writeTimeout bounds one frame. A frame that is cut short leaves the
 	// stream unusable, so a write that times out ends the connection.
 	writeTimeout = 5 * time.Second
+	// closeTimeout bounds the close frame, which is a courtesy.
+	closeTimeout = time.Second
 )
 
 // CloseError is the close frame the server sent.
@@ -60,6 +62,8 @@ type conn struct {
 	// until, when set, is the deadline of every write: the one deadline the
 	// opening exchange as a whole has. Afterwards each frame has its own.
 	until time.Time
+	// broken is set, under wmu, by a write that failed.
+	broken bool
 }
 
 // handshake upgrades nc. The caller has set deadline on nc.
@@ -105,8 +109,12 @@ func handshake(nc net.Conn, deadline time.Time) (*conn, error) {
 	return &conn{nc: nc, br: br, until: deadline}, nil
 }
 
-// write sends one unfragmented frame. Client frames are masked.
-func (c *conn) write(op byte, payload []byte) error {
+// errBroken is returned for a write after one that failed part way: the
+// stream is then out of step, and nothing more may be sent on it.
+var errBroken = errors.New("websocket: an earlier write failed")
+
+// newFrame builds one unfragmented, masked frame.
+func newFrame(op byte, payload []byte) ([]byte, error) {
 	n := len(payload)
 	buf := make([]byte, 0, n+14)
 	buf = append(buf, 0x80|op)
@@ -122,7 +130,7 @@ func (c *conn) write(op byte, payload []byte) error {
 	}
 	var mask [4]byte
 	if _, err := rand.Read(mask[:]); err != nil {
-		return err
+		return nil, err
 	}
 	buf = append(buf, mask[:]...)
 	start := len(buf)
@@ -130,18 +138,43 @@ func (c *conn) write(op byte, payload []byte) error {
 	for i := start; i < len(buf); i++ {
 		buf[i] ^= mask[(i-start)&3]
 	}
+	return buf, nil
+}
 
+// write sends one frame, by the time given or within writeTimeout, whichever
+// is sooner. A zero time means writeTimeout alone.
+func (c *conn) write(op byte, payload []byte, by time.Time) error {
+	buf, err := newFrame(op, payload)
+	if err != nil {
+		return err
+	}
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	return c.send(buf, by)
+}
+
+// send writes a frame; the caller holds wmu.
+func (c *conn) send(buf []byte, by time.Time) error {
+	if c.broken {
+		return errBroken
+	}
 	deadline := c.until
 	if deadline.IsZero() {
 		deadline = time.Now().Add(writeTimeout)
+		if !by.IsZero() && by.Before(deadline) {
+			deadline = by
+		}
 	}
 	if err := c.nc.SetWriteDeadline(deadline); err != nil {
+		c.broken = true
 		return err
 	}
-	_, err := c.nc.Write(buf)
-	return err
+	if _, err := c.nc.Write(buf); err != nil {
+		// Part of the frame may have gone out.
+		c.broken = true
+		return err
+	}
+	return nil
 }
 
 // read returns the next text or binary message, at most limit bytes long. It
@@ -187,7 +220,7 @@ func (c *conn) read(limit int) (op byte, msg []byte, err error) {
 			}
 			switch code {
 			case opPing:
-				if err := c.write(opPong, body); err != nil {
+				if err := c.write(opPong, body, time.Time{}); err != nil {
 					return 0, nil, err
 				}
 			case opClose:
@@ -228,8 +261,15 @@ func (c *conn) read(limit int) (op byte, msg []byte, err error) {
 
 // close sends a close frame and closes the socket. The server forgets a client
 // at once on a close frame; without one it keeps the client for a minute in
-// case it reconnects.
+// case it reconnects. The frame is left out when it cannot be sent cleanly
+// and at once: when a write is under way (closing the socket is what ends
+// it) or an earlier one failed.
 func (c *conn) close() error {
-	_ = c.write(opClose, []byte{0x03, 0xE8}) // 1000, normal
+	if c.wmu.TryLock() {
+		if buf, err := newFrame(opClose, []byte{0x03, 0xE8}); err == nil { // 1000, normal
+			_ = c.send(buf, time.Now().Add(closeTimeout))
+		}
+		c.wmu.Unlock()
+	}
 	return c.nc.Close()
 }

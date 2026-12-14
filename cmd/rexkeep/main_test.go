@@ -111,6 +111,10 @@ func TestDecideOffersAnAgentsOwnWayBack(t *testing.T) {
 		{"cd app && claude", "", "prefill", "cd app && claude"},
 		{"git diff | claude -p review", "", "prefill", "git diff | claude -p review"},
 		{"codex exec fix", "", "prefill", "codex exec fix"},
+		// The same behind an alias: what ran decides, the typed line is
+		// what comes back.
+		{"work", "cd ~/proj && claude", "prefill", "work"},
+		{"cx foo", "codex exec foo", "prefill", "cx foo"},
 	}
 	for _, c := range cases {
 		action, cmd, expect := decide(c.typed, c.expanded)
@@ -207,6 +211,18 @@ func TestOnlyAConversationInTheForegroundIsReported(t *testing.T) {
 		{10, 10, "codex exec fix", false},
 		{10, 10, "codex -c x=y mcp-server", false},
 		{10, 11, "codex", false}, // in the background of its terminal
+		// From a review: the words of a first prompt and the values of
+		// options are not subcommands.
+		{10, 10, "codex review the login flow and debug the failing test", false}, // "review" stands where a subcommand does
+		{10, 10, "codex fix the review comments and debug the test", true},
+		{10, 10, "codex --profile cloud", true},
+		{10, 10, "codex -m gpt-5 --sandbox workspace-write explain exec to me", true},
+		{10, 10, "codex --model=x exec fix", false},
+		{10, 10, "codex --full-auto exec fix", false},
+		// An option this does not know may take a value.
+		{10, 10, "codex --new-option exec", false},
+		{10, 10, "codex --new-option value exec fix", false},
+		{10, 10, "codex --new-option value fix the exec path", true},
 	} {
 		foreground = func(int) (int, int, []string, error) { return c.pgid, c.tpgid, strings.Fields(c.args), nil }
 		if got := interactive(1); got != c.want {

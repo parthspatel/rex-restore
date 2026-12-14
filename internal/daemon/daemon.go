@@ -74,6 +74,10 @@ type daemon struct {
 	root string
 	log  *slog.Logger
 	now  func() time.Time
+	// reach asks, on a connection of its own, which server run answers now;
+	// none means that nothing listens at all. Without it the end of the
+	// event stream is taken for the end of the server.
+	reach func(ctx context.Context) (instance string, none bool)
 
 	mu        sync.Mutex
 	blocks    map[string]*block
@@ -114,9 +118,34 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	d := newDaemon(cfg, cli, root, log, time.Now)
 	log.Info("daemon started", "state", root, "rex", cli.Bin, "server", cli.Server)
 
+	d.reach = func(ctx context.Context) (string, bool) {
+		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		rex, _, done, _, err := transport.Open(ctx, cli, false)
+		if err != nil {
+			return "", errors.Is(err, transport.ErrNoServer)
+		}
+		defer done()
+		var who whoami
+		if rex.JSON(ctx, &who, "whoami", "--json") != nil {
+			return "", false
+		}
+		return who.InstanceID, false
+	}
+
 	waiting := false
 	pause := cfg.Retry
 	said := "" // the last transport, or reason for not using the socket, that was logged
+	// A run whose event stream ended while the server still seemed to be
+	// there, and when. Its end is noted once the server is seen to be gone.
+	var lost whoami
+	var lostAt time.Time
+	note := func() {
+		if lost.InstanceID != "" {
+			_ = replay.NoteServerEnd(root, lost.InstanceID, lostAt)
+			lost = whoami{}
+		}
+	}
 	for ctx.Err() == nil {
 		// One connection per server run, for its events and its captures.
 		// Without a socket to use, every question starts a rex process.
@@ -128,6 +157,7 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 			}
 		}
 		if err != nil || who.InstanceID == "" {
+			note()
 			if !waiting {
 				log.Info("no server; waiting")
 				waiting = true
@@ -144,9 +174,23 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 				log.Info("talking to the server", "by", kind)
 			}
 		}
+		if who.InstanceID != lost.InstanceID {
+			note()
+		}
+		lost = whoami{}
 		began := d.now()
 		d.use(rex)
-		d.follow(ctx, who)
+		fctx, stop := context.WithCancel(ctx)
+		if why != nil {
+			// The socket is there and could not be used. Whatever was in
+			// the way may pass, so it is tried again now and then; once
+			// it works, this run is followed over it.
+			go retrySocket(fctx, cli, stop, log)
+		}
+		if at := d.follow(fctx, who); !at.IsZero() {
+			lost, lostAt = who, at
+		}
+		stop()
 		done()
 		// A stream that ends at once while the server still answers would
 		// otherwise make this loop spin, starting processes each time round.
@@ -158,6 +202,27 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 		}
 	}
 	return nil
+}
+
+// retrySocket ends a run that is followed through the rex command, by calling
+// stop, as soon as the server's socket can be used after all.
+func retrySocket(ctx context.Context, cli *rexcli.Client, stop func(), log *slog.Logger) {
+	for wait := 5 * time.Second; ; wait = min(2*wait, 10*time.Minute) {
+		sleep(ctx, wait)
+		if ctx.Err() != nil {
+			return
+		}
+		_, kind, done, _, err := transport.Open(ctx, cli, false)
+		if err != nil {
+			continue
+		}
+		done()
+		if kind == transport.Socket {
+			log.Info("the server's socket can be used now")
+			stop()
+			return
+		}
+	}
 }
 
 func newDaemon(cfg Config, rex Rex, root string, log *slog.Logger, now func() time.Time) *daemon {
@@ -187,11 +252,16 @@ func (d *daemon) use(rex Rex) {
 	d.mu.Unlock()
 }
 
-// begin resets the daemon's view for a new server run.
+// begin resets the daemon's view for a new server run. For the run it was
+// already following, on a new connection, only the panes are looked up again:
+// what it knows of closed panes and of the run's age still holds.
 func (d *daemon) begin(who whoami) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.blocks = map[string]*block{}
+	if d.srv.Instance == who.InstanceID && who.InstanceID != "" {
+		return
+	}
 	d.closed = map[string]time.Time{}
 	d.recheck = map[string]bool{}
 	d.srv = replay.Server{Instance: who.InstanceID, Started: who.StartedAt, APIOK: who.APIRevision <= TestedAPI}
@@ -199,8 +269,12 @@ func (d *daemon) begin(who whoami) {
 	d.collected = false
 }
 
-// follow serves one server run, until its event stream ends.
-func (d *daemon) follow(ctx context.Context, who whoami) {
+// follow serves one server run, until its event stream ends. It returns when
+// that was if the server may still be there: the stream of a connection also
+// ends when a request on it timed out, or when its events were not read fast
+// enough. The zero time means the end needs no further thought: the server
+// is gone and that is noted, or ctx was cancelled.
+func (d *daemon) follow(ctx context.Context, who whoami) (lost time.Time) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -214,7 +288,7 @@ func (d *daemon) follow(ctx context.Context, who whoami) {
 	events, err := d.cli.Events(ctx)
 	if err != nil {
 		d.log.Error("cannot follow events", "err", err)
-		return
+		return time.Time{}
 	}
 	if present, ok := d.list(ctx); ok {
 		for id := range present {
@@ -228,13 +302,23 @@ func (d *daemon) follow(ctx context.Context, who whoami) {
 		select {
 		case line, ok := <-events:
 			if !ok {
+				if ctx.Err() != nil {
+					return time.Time{} // the daemon is stopping, not the server
+				}
+				at := d.now()
 				d.log.Info("event stream ended", "instance", who.InstanceID)
+				if d.reach != nil {
+					if id, none := d.reach(ctx); !none && (id == "" || id == who.InstanceID) {
+						// The same run answers, or nothing is known yet.
+						return at
+					}
+				}
 				// The moment the server went away, as closely as anyone
 				// sees it. The guard on auto-run uses it: a pane's own
 				// note of its end can be late by as long as its program
 				// took to exit.
-				_ = replay.NoteServerEnd(d.root, who.InstanceID, d.now())
-				return
+				_ = replay.NoteServerEnd(d.root, who.InstanceID, at)
+				return time.Time{}
 			}
 			d.handle(line)
 		case <-tick.C:
@@ -243,7 +327,7 @@ func (d *daemon) follow(ctx context.Context, who whoami) {
 			}
 			d.housekeep(ctx)
 		case <-ctx.Done():
-			return
+			return time.Time{}
 		}
 	}
 }

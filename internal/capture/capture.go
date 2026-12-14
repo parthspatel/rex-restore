@@ -70,7 +70,7 @@ func Scrollback(ctx context.Context, c Caller, block string, lim Limits) (Result
 	return res, err
 }
 
-// errBlob marks a failed blob_read.
+// errBlob marks a capture whose stored result could not be read whole.
 var errBlob = errors.New("reading the rest of the capture failed")
 
 func scrollback(ctx context.Context, c Caller, block string, lim Limits) (Result, error) {
@@ -84,62 +84,163 @@ func scrollback(ctx context.Context, c Caller, block string, lim Limits) (Result
 	if first.Content == nil {
 		return Result{}, errors.New("format reply has no content")
 	}
-	raw := *first.Content
-	total := len(raw)
-	cutHead := false
+	head := *first.Content
+	if first.ID == nil {
+		text, cut := finish(head, lim)
+		return Result{Text: text, Total: len(head), Truncated: cut}, nil
+	}
 
 	// An id means the reply held only the head; the rest is in a stored result.
-	if first.ID != nil {
-		// Where the wanted tail starts. Without a total, or without a limit,
-		// that is the beginning.
-		from := 0
-		if first.Total != nil && lim.Bytes > 0 {
-			total = int(*first.Total)
-			from = max(0, total-tailBytes(lim))
-		}
-		next := len(raw)
-		if from >= len(raw) {
-			raw, next = "", from
-		} else {
-			raw = raw[from:]
-		}
-		cutHead = from > 0
-		var rest strings.Builder
-		for part := 0; ; part++ {
-			if part == maxParts {
-				return Result{}, fmt.Errorf("capture did not end after %d parts", maxParts)
-			}
-			var b blobReply
-			err := c.BlockCall(ctx, block, "blob_read", map[string]any{
-				"id": *first.ID, "offset": next + rest.Len(), "max_bytes": replyBytes,
-			}, &b)
-			if err != nil {
-				return Result{}, fmt.Errorf("%w: %w", errBlob, err)
-			}
-			if b.Data == nil {
-				return Result{}, errors.New("blob_read reply has no data")
-			}
-			rest.WriteString(*b.Data)
-			if b.EOF || *b.Data == "" {
-				break
-			}
-		}
-		raw += rest.String()
-		if first.Total == nil {
-			total = len(raw)
-		}
+	b := blob{ctx: ctx, c: c, block: block, id: *first.ID, head: head, total: -1}
+	if first.Total != nil {
+		b.total = int(*first.Total)
 	}
-	if cutHead {
-		raw = dropPartialLine(raw)
+	if b.total < 0 || lim.Bytes <= 0 {
+		// No length to work from, or no limit: all of it.
+		raw, err := b.from(0)
+		if err != nil {
+			return Result{}, err
+		}
+		text, cut := finish(raw, lim)
+		return Result{Text: text, Total: max(b.total, len(raw)), Truncated: cut}, nil
 	}
 
-	text := sanitize.Clean(raw)
+	// Only the end is read. How much of it is left after cleaning is not
+	// known beforehand: output full of links or cursor movement shrinks to
+	// a fraction. If what was read turns out to hold less than lim allows,
+	// more is read, from further back.
+	var res Result
+	for size, round := tailBytes(lim), 0; ; size, round = 4*size, round+1 {
+		from := max(0, b.total-size)
+		raw, err := b.from(from)
+		if err != nil {
+			if round > 0 {
+				return res, nil // the shorter read is still a good capture
+			}
+			return Result{}, err
+		}
+		if from > 0 {
+			raw = dropPartialLine(raw)
+		}
+		text, cut := finish(raw, lim)
+		res = Result{Text: text, Total: b.total, Truncated: cut || from > 0}
+		if cut || from == 0 {
+			return res, nil
+		}
+	}
+}
+
+// finish cleans raw output and keeps the end of it that lim allows.
+func finish(raw string, lim Limits) (text string, cut bool) {
+	text = sanitize.Clean(raw)
 	text = strings.TrimRight(text, " \t\r\n")
-	text, cut := sanitize.Tail(text, lim.Lines, lim.Bytes)
+	text, cut = sanitize.Tail(text, lim.Lines, lim.Bytes)
 	if text != "" {
 		text += "\r\n"
 	}
-	return Result{Text: text, Total: total, Truncated: cut || cutHead}, nil
+	return text, cut
+}
+
+// blob is the stored result of one format call: the whole output, of which
+// the reply held the head.
+type blob struct {
+	ctx   context.Context
+	c     Caller
+	block string
+	id    int64
+	head  string
+	total int // bytes in all, or -1 when the server did not say
+}
+
+// stray is what the server puts in place of each byte of a character whose
+// beginning lies before the offset a read started at.
+const stray = "\uFFFD"
+
+// maxShift bounds the search for a character boundary. One is never more
+// than three bytes away; the rest is for output that itself holds U+FFFD
+// there, which looks the same.
+const maxShift = 32
+
+func (b *blob) part(offset int) (data string, eof bool, err error) {
+	var r blobReply
+	err = b.c.BlockCall(b.ctx, b.block, "blob_read", map[string]any{
+		"id": b.id, "offset": offset, "max_bytes": replyBytes,
+	}, &r)
+	if err != nil {
+		return "", false, fmt.Errorf("%w: %w", errBlob, err)
+	}
+	if r.Data == nil {
+		return "", false, errors.New("blob_read reply has no data")
+	}
+	return *r.Data, r.EOF, nil
+}
+
+// from returns the output from byte offset from to its end. An offset inside
+// a character is moved to the next one.
+//
+// Offsets count bytes of the output, and all that is known of a reply is its
+// text. The two agree as long as a read starts between characters: a reply
+// always ends between two. A read that starts inside one gets U+FFFD, three
+// bytes, for each byte left of it, and every later offset worked out from
+// that text would be wrong. So such a start is moved forward first, and at
+// the end the lengths are checked against the length the server gave.
+func (b *blob) from(from int) (string, error) {
+	if from < len(b.head) {
+		rest, err := b.read(len(b.head))
+		if err != nil {
+			return "", err
+		}
+		return b.head[from:] + rest, nil
+	}
+	data, eof, err := b.part(from)
+	for shift := 0; err == nil && strings.HasPrefix(data, stray); shift++ {
+		if shift == maxShift {
+			return "", fmt.Errorf("%w: no character boundary near byte %d", errBlob, from)
+		}
+		from++
+		data, eof, err = b.part(from)
+	}
+	if err != nil {
+		return "", err
+	}
+	if eof || data == "" {
+		return data, b.check(from, len(data))
+	}
+	rest, err := b.read(from + len(data))
+	if err != nil {
+		return "", err
+	}
+	return data + rest, nil
+}
+
+// read returns the output from offset, which is between two characters, to
+// its end.
+func (b *blob) read(offset int) (string, error) {
+	var out strings.Builder
+	for part := 0; ; part++ {
+		if part == maxParts {
+			return "", fmt.Errorf("capture did not end after %d parts", maxParts)
+		}
+		data, eof, err := b.part(offset + out.Len())
+		if err != nil {
+			return "", err
+		}
+		out.WriteString(data)
+		if eof || data == "" {
+			return out.String(), b.check(offset, out.Len())
+		}
+	}
+}
+
+// check compares what was read, n bytes from offset to the end, with the
+// length the server gave. Less means the stored result is not what the first
+// reply described; an empty capture must not replace a saved one for that.
+// More means an offset was wrong after all.
+func (b *blob) check(offset, n int) error {
+	if b.total >= 0 && offset+n != b.total {
+		return fmt.Errorf("%w: read %d bytes from byte %d of %d", errBlob, n, offset, b.total)
+	}
+	return nil
 }
 
 // tailBytes is how much of the end of the output is read to be sure of
@@ -149,10 +250,16 @@ func tailBytes(lim Limits) int {
 }
 
 // dropPartialLine removes the start of s up to its first line break, if that
-// is near, and otherwise only the bytes of a character cut in two.
+// is near. Otherwise it removes the bytes of a character cut in two and,
+// since s may begin inside an escape sequence whose remains would show as
+// text, what stands before the first escape sequence that begins in s.
 func dropPartialLine(s string) string {
-	if i := strings.IndexByte(s[:min(len(s), nearBreak)], '\n'); i >= 0 {
+	near := s[:min(len(s), nearBreak)]
+	if i := strings.IndexByte(near, '\n'); i >= 0 {
 		return s[i+1:]
+	}
+	if i := strings.IndexByte(near, 0x1b); i >= 0 {
+		return s[i:]
 	}
 	for len(s) > 0 && s[0]&0xC0 == 0x80 {
 		s = s[1:]
