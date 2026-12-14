@@ -14,7 +14,7 @@ import (
 
 const terminal = "com.superlogical.terminal"
 
-// Rex answers, over one control connection, the questions rexkeep otherwise
+// Rex answers, over one control connection, the questions rex-restore otherwise
 // asks by running the rex command. It has the methods of rexcli.Client, with
 // the same replies, so the callers do not know which one they have.
 type Rex struct {
@@ -72,7 +72,7 @@ func (r *Rex) call(ctx context.Context, method string, payload, out any) error {
 	return r.c.Call(ctx, method, payload, out)
 }
 
-// JSON answers the rex commands rexkeep uses, from the method each of them
+// JSON answers the rex commands rex-restore uses, from the method each of them
 // calls. The replies have the fields the commands print.
 func (r *Rex) JSON(ctx context.Context, out any, args ...string) error {
 	switch {
@@ -92,7 +92,7 @@ type blockInfo struct {
 }
 
 // inspect answers "session inspect" in the shape of a session view, as far as
-// rexkeep reads one: the blocks. It lists them with session.list_blocks, which
+// rex-restore reads one: the blocks. It lists them with session.list_blocks, which
 // unlike the view includes detached blocks: those placed in no window, whose
 // programs run on all the same.
 func (r *Rex) inspect(ctx context.Context, session string, out any) error {

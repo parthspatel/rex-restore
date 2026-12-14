@@ -23,7 +23,7 @@ func echo(method string, payload json.RawMessage) (any, *Error) {
 }
 
 func TestHello(t *testing.T) {
-	_, s := pipe(t, Options{Name: "rexkeep", Version: strings.Repeat("9", 300)}, goodWelcome, nil)
+	_, s := pipe(t, Options{Name: "rex-restore", Version: strings.Repeat("9", 300)}, goodWelcome, nil)
 	h := s.request.Header
 	if s.request.URL.Path != "/api/control" || h.Get("Sec-WebSocket-Protocol") != "rex.control.v1" || h.Get("Sec-WebSocket-Version") != "13" {
 		t.Errorf("request: %s %v", s.request.URL.Path, h)
@@ -37,7 +37,7 @@ func TestHello(t *testing.T) {
 	if s.helloN >= 512 {
 		t.Errorf("hello is %d bytes; the server allows under 512", s.helloN)
 	}
-	if c := s.hello["client"].(map[string]any); c["kind"] != "cli" || c["name"] != "rexkeep" {
+	if c := s.hello["client"].(map[string]any); c["kind"] != "cli" || c["name"] != "rex-restore" {
 		t.Errorf("client = %v", c)
 	}
 }
@@ -578,7 +578,7 @@ func (rs *rexServer) move(block, session string) {
 func openRex(t *testing.T, events bool, rs *rexServer) (*Rex, *server) {
 	t.Helper()
 	path, conns := listen(t, goodWelcome, rs.handle)
-	r, err := Open(context.Background(), path, Options{Name: "rexkeep", Events: events})
+	r, err := Open(context.Background(), path, Options{Name: "rex-restore", Events: events})
 	if err != nil {
 		t.Fatal(err)
 	}

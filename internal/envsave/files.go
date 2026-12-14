@@ -98,14 +98,14 @@ func save(blockDir, live string, environ, user []string, base bool, seq string) 
 		}
 		// What shows over direnv's value before the pane has done anything
 		// is a startup file's doing (one that loads direnv early and sets
-		// the variable later), unless rexkeep has just put it back.
+		// the variable later), unless rex-restore has just put it back.
 		//
-		// Only a shell that starts a pane says so (REXKEEP_FRESH, from the
+		// Only a shell that starts a pane says so (REXRESTORE_FRESH, from the
 		// hook, at its first prompt). One that replaced another, or took
 		// its baseline late, carries what the pane itself has set.
 		startOver := map[string]bool{}
 		for _, kv := range environ {
-			if kv == "REXKEEP_FRESH=1" {
+			if kv == "REXRESTORE_FRESH=1" {
 				for n := range p.over {
 					startOver[n] = true
 				}
@@ -293,7 +293,7 @@ func Restore(blockDir string, user []string, userKnown, activateVenv bool) (Rest
 			res.Dropped = append(res.Dropped, n+" had a value that is not saved")
 		}
 	}
-	// Saved by an earlier rexkeep, whose rules let the value through.
+	// Saved by an earlier rex-restore, whose rules let the value through.
 	old := refused(data)
 	for _, n := range sortedKeys(old) {
 		res.Dropped = append(res.Dropped, n+" had a value that is no longer saved")

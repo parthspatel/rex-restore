@@ -211,7 +211,7 @@ func TestPendingCommandSurvivesASecondRestart(t *testing.T) {
 	if !res.Replayed || res.Running != "k9s -n prod" || res.RunningAt.IsZero() || res.EndedAt.IsZero() {
 		t.Fatalf("first restart: %+v", res)
 	}
-	// "rexkeep replay" notes what it offered.
+	// "rex-restore replay" notes what it offered.
 	if err := os.WriteFile(filepath.Join(dir, "pending"), []byte("k9s -n prod\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

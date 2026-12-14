@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"rexkeep/internal/sanitize"
+	"rex-restore/internal/sanitize"
 )
 
 // replyBytes is the most Rex returns in one reply (960 KiB once JSON-encoded).

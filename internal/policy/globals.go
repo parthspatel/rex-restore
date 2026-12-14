@@ -11,7 +11,7 @@ type flagSet map[string]bool
 // skipped when a command is matched against the rules, and only then: what
 // is put at the prompt or run is always the line as it was typed.
 //
-// The kubectl list is "kubectl options" of v1.36.3; "rexkeep doctor" reports
+// The kubectl list is "kubectl options" of v1.36.3; "rex-restore doctor" reports
 // options of the installed kubectl that are missing here.
 var Globals = map[string]flagSet{
 	"kubectl": {

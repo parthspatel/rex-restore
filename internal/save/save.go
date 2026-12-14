@@ -1,5 +1,5 @@
 // Package save captures one block and writes it to the state directory.
-// The shell hook (through "rexkeep snap") and the daemon both use it.
+// The shell hook (through "rex-restore snap") and the daemon both use it.
 package save
 
 import (
@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"rexkeep/internal/capture"
-	"rexkeep/internal/replay"
-	"rexkeep/internal/state"
+	"rex-restore/internal/capture"
+	"rex-restore/internal/replay"
+	"rex-restore/internal/state"
 )
 
 // Limits are cmux's caps for saved scrollback.

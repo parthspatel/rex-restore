@@ -14,7 +14,7 @@ func setup(t *testing.T) (Options, *bytes.Buffer) {
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("ZDOTDIR", "")
 	var out bytes.Buffer
-	return Options{Home: home, Bin: "/opt/it's here/rexkeep", NoDaemon: true, Out: &out}, &out
+	return Options{Home: home, Bin: "/opt/it's here/rex-restore", NoDaemon: true, Out: &out}, &out
 }
 
 func TestInstallThenUninstallRestoresRcFilesExactly(t *testing.T) {
@@ -42,7 +42,7 @@ func TestInstallThenUninstallRestoresRcFilesExactly(t *testing.T) {
 			t.Errorf("%s mode changed to %v", name, info.Mode().Perm())
 		}
 	}
-	if _, err := os.Stat(filepath.Join(DataDir(o.Home), "rexkeep.zsh")); err != nil {
+	if _, err := os.Stat(filepath.Join(DataDir(o.Home), "rex-restore.zsh")); err != nil {
 		t.Error("hook not copied:", err)
 	}
 	if err := Uninstall(o); err != nil {
@@ -87,10 +87,10 @@ func TestInstallCreatesZshrcOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(filepath.Join(o.Home, ".zshrc"))
-	if err != nil || string(got) != Block(o.Bin, filepath.Join(DataDir(o.Home), "rexkeep.zsh")) {
+	if err != nil || string(got) != Block(o.Bin, filepath.Join(DataDir(o.Home), "rex-restore.zsh")) {
 		t.Errorf(".zshrc = %q, %v", got, err)
 	}
-	if !strings.Contains(string(got), `'/opt/it'\''s here/rexkeep'`) {
+	if !strings.Contains(string(got), `'/opt/it'\''s here/rex-restore'`) {
 		t.Errorf("binary path not quoted: %s", got)
 	}
 	if err := Uninstall(o); err != nil {
@@ -141,8 +141,8 @@ func TestStrip(t *testing.T) {
 }
 
 func TestPlistEscapes(t *testing.T) {
-	p := Plist("/a&b/<rexkeep>", "/log")
-	if !strings.Contains(p, "/a&amp;b/&lt;rexkeep&gt;") {
+	p := Plist("/a&b/<rex-restore>", "/log")
+	if !strings.Contains(p, "/a&amp;b/&lt;rex-restore&gt;") {
 		t.Error(p)
 	}
 }

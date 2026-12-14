@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"rexkeep/internal/replay"
-	"rexkeep/internal/rextest"
-	"rexkeep/internal/save"
+	"rex-restore/internal/replay"
+	"rex-restore/internal/rextest"
+	"rex-restore/internal/save"
 )
 
 const (

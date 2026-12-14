@@ -1,4 +1,4 @@
-// Package transport picks how rexkeep talks to the Rex server: over the
+// Package transport picks how rex-restore talks to the Rex server: over the
 // server's unix socket when it has one, and through the rex command otherwise.
 package transport
 
@@ -7,11 +7,11 @@ import (
 	"errors"
 	"io/fs"
 
-	"rexkeep/internal/rexcli"
-	"rexkeep/internal/rexws"
+	"rex-restore/internal/rexcli"
+	"rex-restore/internal/rexws"
 )
 
-// Rex is what rexkeep asks of the server, whichever way it is reached.
+// Rex is what rex-restore asks of the server, whichever way it is reached.
 type Rex interface {
 	JSON(ctx context.Context, out any, args ...string) error
 	BlockCall(ctx context.Context, block, method string, args, out any) error
@@ -33,7 +33,7 @@ var Version = "0.2"
 
 // Open returns a way to reach the server cli points at, its kind, and a
 // function that ends it. The socket is used when the server listens on a
-// local one and speaks the API revision rexkeep was written for; in every
+// local one and speaks the API revision rex-restore was written for; in every
 // other case the rex command is, as before. why says what kept the socket
 // from being used, and is empty when it is in use or was never an option.
 func Open(ctx context.Context, cli *rexcli.Client, events bool) (rex Rex, kind string, done func(), why error, err error) {
@@ -41,7 +41,7 @@ func Open(ctx context.Context, cli *rexcli.Client, events bool) (rex Rex, kind s
 	if path == "" {
 		return cli, CLI, func() {}, nil, nil
 	}
-	ws, werr := rexws.Open(ctx, path, rexws.Options{Name: "rexkeep", Version: Version, Events: events})
+	ws, werr := rexws.Open(ctx, path, rexws.Options{Name: "rex-restore", Version: Version, Events: events})
 	switch {
 	case werr == nil:
 		return ws, Socket, func() { ws.Close() }, nil, nil

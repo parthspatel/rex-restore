@@ -19,11 +19,11 @@ import (
 	"syscall"
 	"time"
 
-	"rexkeep/internal/replay"
-	"rexkeep/internal/rexcli"
-	"rexkeep/internal/save"
-	"rexkeep/internal/state"
-	"rexkeep/internal/transport"
+	"rex-restore/internal/replay"
+	"rex-restore/internal/rexcli"
+	"rex-restore/internal/save"
+	"rex-restore/internal/state"
+	"rex-restore/internal/transport"
 )
 
 // Config holds the daemon's timings.
@@ -45,7 +45,7 @@ var Defaults = Config{
 	Retention: 7 * 24 * time.Hour, CloseGrace: 10 * time.Second,
 }
 
-// TestedAPI is the newest Rex API revision rexkeep has been tested with.
+// TestedAPI is the newest Rex API revision rex-restore has been tested with.
 const TestedAPI = 31
 
 // shells are foreground programs that mean "at a prompt".
@@ -296,7 +296,7 @@ func singleton(root string) (func(), error) {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, errors.New("another rexkeep daemon is already running")
+		return nil, errors.New("another rex-restore daemon is already running")
 	}
 	return func() { f.Close() }, nil
 }
@@ -338,7 +338,7 @@ func (d *daemon) follow(ctx context.Context, who whoami) (lost time.Time) {
 	d.begin(who)
 	d.log.Info("following server", "instance", who.InstanceID, "started", who.StartedAt, "api", who.APIRevision)
 	if who.APIRevision > TestedAPI {
-		d.log.Warn("Rex API is newer than rexkeep was tested with; replay is off", "api", who.APIRevision, "tested", TestedAPI)
+		d.log.Warn("Rex API is newer than rex-restore was tested with; replay is off", "api", who.APIRevision, "tested", TestedAPI)
 	}
 
 	// Subscribe before listing, so a block created in between is not missed.

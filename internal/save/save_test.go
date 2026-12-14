@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"rexkeep/internal/replay"
-	"rexkeep/internal/rextest"
+	"rex-restore/internal/replay"
+	"rex-restore/internal/rextest"
 )
 
 const block = "block:01a26eda-6ec8-794e-b735-089f34e191d4"

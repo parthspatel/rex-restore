@@ -1,4 +1,4 @@
-// Command rexkeep saves what Rex does not restore after a server restart.
+// Command rex-restore saves what Rex does not restore after a server restart.
 package main
 
 import (
@@ -20,19 +20,19 @@ import (
 
 	"os/exec"
 
-	"rexkeep/internal/daemon"
-	"rexkeep/internal/envsave"
-	"rexkeep/internal/install"
-	"rexkeep/internal/policy"
-	"rexkeep/internal/replay"
-	"rexkeep/internal/rexcli"
-	"rexkeep/internal/save"
-	"rexkeep/internal/state"
-	"rexkeep/internal/transport"
-	"rexkeep/shell"
+	"rex-restore/internal/daemon"
+	"rex-restore/internal/envsave"
+	"rex-restore/internal/install"
+	"rex-restore/internal/policy"
+	"rex-restore/internal/replay"
+	"rex-restore/internal/rexcli"
+	"rex-restore/internal/save"
+	"rex-restore/internal/state"
+	"rex-restore/internal/transport"
+	"rex-restore/shell"
 )
 
-const usage = `usage: rexkeep <command>
+const usage = `usage: rex-restore <command>
 
   snap [BLOCK]   save the scrollback of BLOCK (default: $REX_BLOCK)
   daemon         keep panes with a running command saved; runs until stopped
@@ -48,17 +48,17 @@ const usage = `usage: rexkeep <command>
                  "uninstall --codex-hook" only removes that hook
   hook SHELL     print the hook for zsh or bash
   report         tell Rex how to bring a program back (see the README, "Agents")
-  state-dir      print the directory rexkeep keeps its state in
+  state-dir      print the directory rex-restore keeps its state in
 
 environment:
-  REXKEEP_DISABLE=1    do nothing
-  REXKEEP_STATE_DIR    state directory
-  REXKEEP_REX          path of the rex binary
-  REXKEEP_SERVER       server address, passed to rex as -S
-  REXKEEP_LOG=debug    daemon log level
-  REXKEEP_AUTO_DELAY   seconds a command waits before it runs by itself (2)
-  REXKEEP_ACTIVATE_VENV=1
-                       activate a pane's Python environment again
+  REXRESTORE_DISABLE=1    do nothing
+  REXRESTORE_STATE_DIR    state directory
+  REXRESTORE_REX          path of the rex binary
+  REXRESTORE_SERVER       server address, passed to rex as -S
+  REXRESTORE_LOG=debug    daemon log level
+  REXRESTORE_AUTO_DELAY   seconds a command waits before it runs by itself (2)
+  REXRESTORE_ACTIVATE_VENV=1
+                          activate a pane's Python environment again
 `
 
 func main() {
@@ -98,13 +98,13 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "rexkeep:", err)
+		fmt.Fprintln(os.Stderr, "rex-restore:", err)
 		os.Exit(1)
 	}
 }
 
 func snap(args []string) error {
-	if os.Getenv("REXKEEP_DISABLE") != "" {
+	if os.Getenv("REXRESTORE_DISABLE") != "" {
 		return nil
 	}
 	// --env: also save the environment variables this process inherited from
@@ -148,7 +148,7 @@ func snap(args []string) error {
 		if dir, err := state.BlockDir(root, block); err == nil {
 			if user, known, _ := envsave.LoadUser(); known {
 				if err := envsave.Save(dir, os.Environ(), user, base, seq); err != nil {
-					fmt.Fprintln(os.Stderr, "rexkeep: saving the environment:", err)
+					fmt.Fprintln(os.Stderr, "rex-restore: saving the environment:", err)
 				}
 			}
 		}
@@ -203,11 +203,11 @@ func direnvNames() error {
 }
 
 func runDaemon() error {
-	if os.Getenv("REXKEEP_DISABLE") != "" {
-		return errors.New("REXKEEP_DISABLE is set")
+	if os.Getenv("REXRESTORE_DISABLE") != "" {
+		return errors.New("REXRESTORE_DISABLE is set")
 	}
 	level := slog.LevelInfo
-	if strings.EqualFold(os.Getenv("REXKEEP_LOG"), "debug") {
+	if strings.EqualFold(os.Getenv("REXRESTORE_LOG"), "debug") {
 		level = slog.LevelDebug
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
@@ -273,7 +273,7 @@ func line(path string) string {
 
 // policyFile returns the user's rules file.
 func policyFile() string {
-	if p := os.Getenv("REXKEEP_POLICY"); p != "" {
+	if p := os.Getenv("REXRESTORE_POLICY"); p != "" {
 		return p
 	}
 	dir := os.Getenv("XDG_CONFIG_HOME")
@@ -281,7 +281,7 @@ func policyFile() string {
 		home, _ := os.UserHomeDir()
 		dir = filepath.Join(home, ".config")
 	}
-	return filepath.Join(dir, "rexkeep", "policy")
+	return filepath.Join(dir, "rex-restore", "policy")
 }
 
 // decide returns what a restore does with a command that was running:
@@ -301,7 +301,7 @@ func decide(cmdline, expanded string) (action, command, expect string) {
 	}
 	// No file is fine. One that is there but cannot be read or parsed is not.
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		fmt.Fprintf(os.Stderr, "rexkeep: %s: %v\n", policyFile(), err)
+		fmt.Fprintf(os.Stderr, "rex-restore: %s: %v\n", policyFile(), err)
 		user, broken = nil, true
 	}
 	class, _ := policy.Decide(cmdline, expanded, user)
@@ -376,7 +376,7 @@ func runPolicy(args []string) error {
 // A failure exits non-zero with the saved state untouched; the hook then
 // neither replays nor saves, and the daemon looks after the pane.
 func runReplay(args []string) error {
-	if os.Getenv("REXKEEP_DISABLE") != "" {
+	if os.Getenv("REXRESTORE_DISABLE") != "" {
 		return nil
 	}
 	block := os.Getenv("REX_BLOCK")
@@ -423,10 +423,10 @@ func runReplay(args []string) error {
 	defer tty.Close()
 	srv := replay.Server{
 		Instance: who.InstanceID, Started: who.StartedAt,
-		APIOK: who.APIRevision <= daemon.TestedAPI || os.Getenv("REXKEEP_ALLOW_UNTESTED_API") != "",
+		APIOK: who.APIRevision <= daemon.TestedAPI || os.Getenv("REXRESTORE_ALLOW_UNTESTED_API") != "",
 	}
 	if !srv.APIOK && replay.Pending(dir, srv) {
-		// Rex is newer than rexkeep was tested with. Failing here makes the
+		// Rex is newer than rex-restore was tested with. Failing here makes the
 		// hook stand aside in this pane, so that nothing it would save at
 		// the next prompt replaces the state that is being kept for a run
 		// that allows the replay.
@@ -442,7 +442,7 @@ func runReplay(args []string) error {
 		res.Cwd, res.CwdLost = "", "(a name with a line break or a tab)"
 	}
 	if res.CwdLost != "" {
-		fmt.Fprintf(tty, "\x1b[2mrexkeep: not restored: the directory %s is not there\x1b[0m\r\n", res.CwdLost)
+		fmt.Fprintf(tty, "\x1b[2mrex-restore: not restored: the directory %s is not there\x1b[0m\r\n", res.CwdLost)
 	}
 	if !res.Replayed {
 		return nil
@@ -450,14 +450,14 @@ func runReplay(args []string) error {
 	// The variables the pane had set itself. They are printed before the
 	// command, and the hook sets them before anything else it does.
 	user, userKnown, _ := envsave.LoadUser()
-	back, err := envsave.Restore(dir, user, userKnown, os.Getenv("REXKEEP_ACTIVATE_VENV") == "1")
+	back, err := envsave.Restore(dir, user, userKnown, os.Getenv("REXRESTORE_ACTIVATE_VENV") == "1")
 	if err != nil {
 		return err
 	}
 	// Said in the pane whatever happens to the command: the user is about
 	// to work in a pane that looks as before and is not.
 	for _, why := range back.Dropped {
-		fmt.Fprintf(tty, "\x1b[2mrexkeep: not restored: %s\x1b[0m\r\n", why)
+		fmt.Fprintf(tty, "\x1b[2mrex-restore: not restored: %s\x1b[0m\r\n", why)
 	}
 	// Before the values: one that goes over direnv's is not set until
 	// direnv has set its own, or direnv would take it for the value to put
@@ -475,10 +475,10 @@ func runReplay(args []string) error {
 		fmt.Printf("venv\t%s\n", back.Venv)
 	}
 	guard := replay.DefaultGuard
-	if s, err := strconv.Atoi(os.Getenv("REXKEEP_MIN_UPTIME")); err == nil && s >= 0 {
+	if s, err := strconv.Atoi(os.Getenv("REXRESTORE_MIN_UPTIME")); err == nil && s >= 0 {
 		guard.MinUptime = time.Duration(s) * time.Second
 	}
-	if n, err := strconv.Atoi(os.Getenv("REXKEEP_MAX_STARTS")); err == nil && n > 0 {
+	if n, err := strconv.Atoi(os.Getenv("REXRESTORE_MAX_STARTS")); err == nil && n > 0 {
 		guard.MaxStarts = n
 	}
 	starts := replay.NoteStart(root, srv, guard.Window)
@@ -509,11 +509,11 @@ func runReplay(args []string) error {
 		judged = true
 		if err := replay.Hold(dir, res.Running); err != nil {
 			// What cannot be held is not kept for the next restart.
-			fmt.Fprintln(os.Stderr, "rexkeep:", err)
+			fmt.Fprintln(os.Stderr, "rex-restore:", err)
 			remember = false
 		}
 	}
-	if (action == "auto" || action == "attach") && os.Getenv("REXKEEP_PREFILL_ONLY") == "1" {
+	if (action == "auto" || action == "attach") && os.Getenv("REXRESTORE_PREFILL_ONLY") == "1" {
 		// The shell cannot show a command before it runs (bash 3.2), so it
 		// only ever offers one. Nothing is noted as started.
 		action, expect = "prefill", ""
@@ -541,7 +541,7 @@ func runReplay(args []string) error {
 		// The pane's state is already marked as replayed, so failing here
 		// would lose the command for good. Show it; it is not remembered
 		// past this run, so it does not run by itself either.
-		fmt.Fprintln(os.Stderr, "rexkeep:", err)
+		fmt.Fprintln(os.Stderr, "rex-restore:", err)
 		action, cmd, expect = "prefill", res.Running, ""
 	}
 	if expect != "" && !strings.ContainsAny(expect, "\t\n\r") {
@@ -595,7 +595,7 @@ func printHook(args []string) error {
 			return nil
 		}
 	}
-	return errors.New("usage: rexkeep hook zsh|bash")
+	return errors.New("usage: rex-restore hook zsh|bash")
 }
 
 func runInstall(verb string, args []string) error {
@@ -623,13 +623,13 @@ func runInstall(verb string, args []string) error {
 		// that: the place this binary really is in changes with every
 		// upgrade.
 		hookBin := bin
-		if p, err := exec.LookPath("rexkeep"); err == nil && filepath.IsAbs(p) {
+		if p, err := exec.LookPath("rex-restore"); err == nil && filepath.IsAbs(p) {
 			if r, err := filepath.EvalSymlinks(p); err == nil && r == bin {
 				hookBin = p
 			}
 		}
 		if verb == "install" && strings.HasPrefix(hookBin, "/nix/store/") {
-			fmt.Println("note: this rexkeep is not on PATH; the hook will name its place in the Nix store,")
+			fmt.Println("note: this rex-restore is not on PATH; the hook will name its place in the Nix store,")
 			fmt.Println("      which changes with every upgrade. Run this again after one.")
 		}
 		return install.CodexHook(home, hookBin, verb == "uninstall", os.Stdout)
@@ -647,14 +647,14 @@ func runInstall(verb string, args []string) error {
 	if verb == "uninstall" {
 		// The Codex hook too, if "install --codex-hook" had added it.
 		if err := install.CodexHook(home, bin, true, os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, "rexkeep:", err)
+			fmt.Fprintln(os.Stderr, "rex-restore:", err)
 		}
 		return install.Uninstall(o)
 	}
 	if err := install.Install(o); err != nil {
 		return err
 	}
-	fmt.Println("done. Panes pick the hook up when their shell next starts; run \"rexkeep doctor\" to check.")
+	fmt.Println("done. Panes pick the hook up when their shell next starts; run \"rex-restore doctor\" to check.")
 	return nil
 }
 
@@ -686,7 +686,7 @@ func doctor() error {
 	if home, err := os.UserHomeDir(); err == nil {
 		if bin, found := install.CodexHookBinary(home); found {
 			if st, err := os.Stat(bin); err != nil || st.IsDir() {
-				ok(false, "codex hook", bin+" is not there (moved by an upgrade?); run \"rexkeep install --codex-hook\" again")
+				ok(false, "codex hook", bin+" is not there (moved by an upgrade?); run \"rex-restore install --codex-hook\" again")
 			} else {
 				ok(true, "codex hook", bin)
 			}
@@ -720,15 +720,15 @@ func doctor() error {
 		case kind == transport.Socket:
 			path, _ := cli.Socket()
 			ok(true, "transport", "socket "+path)
-		case strings.EqualFold(os.Getenv("REXKEEP_TRANSPORT"), "cli"):
-			fmt.Printf("info  %-28s %s\n", "transport", "the rex command, as REXKEEP_TRANSPORT asks")
+		case strings.EqualFold(os.Getenv("REXRESTORE_TRANSPORT"), "cli"):
+			fmt.Printf("info  %-28s %s\n", "transport", "the rex command, as REXRESTORE_TRANSPORT asks")
 		default:
-			fmt.Printf("info  %-28s %s\n", "transport", "the rex command: the server is not on a local unix socket rexkeep knows")
+			fmt.Printf("info  %-28s %s\n", "transport", "the rex command: the server is not on a local unix socket rex-restore knows")
 		}
 	}
-	ok(who.APIRevision <= daemon.TestedAPI, "API revision tested", fmt.Sprintf("rexkeep was tested up to revision %d; above it, replay turns itself off", daemon.TestedAPI))
+	ok(who.APIRevision <= daemon.TestedAPI, "API revision tested", fmt.Sprintf("rex-restore was tested up to revision %d; above it, replay turns itself off", daemon.TestedAPI))
 
-	ok(daemonRunning(root), "daemon running", "covers panes with a running command; start it with \"rexkeep install\" or \"rexkeep daemon\"")
+	ok(daemonRunning(root), "daemon running", "covers panes with a running command; start it with \"rex-restore install\" or \"rex-restore daemon\"")
 
 	if b := os.Getenv("REX_BLOCK"); b != "" {
 		dir, err := state.BlockDir(root, b)
@@ -748,7 +748,7 @@ func doctor() error {
 			}
 			if len(rec.Records) == 0 {
 				fmt.Println("      Rex 1.0.1 has a rule for Codex and OpenCode but neither reports itself;")
-				fmt.Println("      for Codex see \"rexkeep install --codex-hook\" in the README.")
+				fmt.Println("      for Codex see \"rex-restore install --codex-hook\" in the README.")
 			}
 		}
 	} else {
@@ -777,7 +777,7 @@ func doctor() error {
 		cancel()
 		if err == nil {
 			missing := policy.MissingGlobals("kubectl", string(out))
-			ok(len(missing) == 0, "kubectl options known", "options before the subcommand that rexkeep does not know make a line a prefill: "+strings.Join(missing, " "))
+			ok(len(missing) == 0, "kubectl options known", "options before the subcommand that rex-restore does not know make a line a prefill: "+strings.Join(missing, " "))
 		}
 	}
 	return nil

@@ -1,14 +1,17 @@
 # M0 spikes
 
+(The project was called rexkeep when these notes were written. Names in them, also in commands
+and paths that were run at the time, have been changed to rex-restore.)
+
 Run 2026-12-13 against a throwaway server (Rex 1.0.1, API revision 31, macOS arm64):
 
 ```sh
-rex server run --listen unix:///tmp/rexkeep-spike/s.sock \
-  --state-dir /tmp/rexkeep-spike/state --config /tmp/rexkeep-spike/init.lua
+rex server run --listen unix:///tmp/rex-restore-spike/s.sock \
+  --state-dir /tmp/rex-restore-spike/state --config /tmp/rex-restore-spike/init.lua
 ```
 
 started with `ZDOTDIR` pointing at a test `.zshrc` that logs what each pane's shell sees.
-Every client call used `--autostart=false -S unix:///tmp/rexkeep-spike/s.sock`.
+Every client call used `--autostart=false -S unix:///tmp/rex-restore-spike/s.sock`.
 
 ## Results
 
@@ -52,7 +55,7 @@ directory on `PATH`.
 Cause: nix-darwin's `/etc/zshenv` sources `set-environment`, which sets `PATH` to a fixed list
 (guarded by `__NIX_DARWIN_SET_ENVIRONMENT_DONE`) and so drops the directory Rex prepended. The
 throwaway server inherited that guard from the shell that started it, which is why its panes
-kept `rex` on `PATH`. The rexkeep hook now appends `$REX_BIN_DIR` to `PATH` when it is missing.
+kept `rex` on `PATH`. The rex-restore hook now appends `$REX_BIN_DIR` to `PATH` when it is missing.
 Whether Claude Code then records a resume session on the live machine is not yet verified.
 
 `~/.zshrc` is a home-manager symlink, so the installer cannot edit it and the home-manager
@@ -76,12 +79,12 @@ module is required.
 ## After the code review (2026-12-13)
 
 A six-agent review of the first version gave 30 findings (19 confirmed, 10 plausible, 1 refuted).
-The fixes: replay moved from shell code into `rexkeep replay` (package `internal/replay`, under a
-lock, marker written before printing); the daemon waits for a pane's shell to replay before it
+The fixes: replay moved from shell code into `rex-restore replay` (package `internal/replay`, under
+a lock, marker written before printing); the daemon waits for a pane's shell to replay before it
 captures; the command is put at the prompt from a one-shot `zle-line-init` widget and only if
 nothing is typed; `auto` and `reattach` apply to one plain command only; tmux attach needs a named
-session and keeps `-L`/`-S`; nested shells are saved by the daemon; closed panes are deleted
-after a grace period.
+session and keeps `-L`/`-S`; nested shells are saved by the daemon; closed panes are deleted after a
+grace period.
 
 Rerun on the throwaway server after the fixes, three panes, `kill -9` at 17:51:48:
 
@@ -137,14 +140,14 @@ agent; the 20-pane case; anything on the live server; Linux.
 ## v0.2: agents (2026-12-13)
 
 Checked on a throwaway server with a stand-in for Codex (a native program named `codex` that
-runs `rexkeep report --agent codex` as a child, the way a SessionStart hook would be run):
+runs `rex-restore report --agent codex` as a child, the way a SessionStart hook would be run):
 
 - Rex held one record: `command ["codex","resume","<id>"]`, `rule "codex"`, `trusted true`,
   `owner {name "codex", pid …}`, with the pane's directory.
 - After `kill -9` and a restart, Rex ran `codex resume <id>` in the pane, the stand-in
-  reported again, and rexkeep offered nothing (no countdown, nothing at the prompt after the
+  reported again, and rex-restore offered nothing (no countdown, nothing at the prompt after the
   program ended).
-- A program named `opencode` that reports nothing was not resumed by Rex; rexkeep put
+- A program named `opencode` that reports nothing was not resumed by Rex; rex-restore put
   `opencode --continue` at the prompt with a note and did not run it.
 
 Both are in the end-to-end suite (`TestReporterMakesRexResumeAnAgent`,
@@ -162,19 +165,19 @@ panes that matter; the first two steps need a throwaway server started with
    `rex -S … block call -b <block> program_resume_records '{}'`: expect one record, chosen
    and trusted. `kill -9` the server, start it again, and check that Claude Code comes back
    in that pane with the earlier scrollback above it. A prompt to the model is not needed.
-2. **Codex.** Add the entry `rexkeep install --codex-hook` would add (it prints it when
+2. **Codex.** Add the entry `rex-restore install --codex-hook` would add (it prints it when
    `~/.codex/hooks.json` is a symbolic link) to a copy of the hooks file, start `codex`, and
    run the same `program_resume_records` call. Two things are unknown and decide whether this
    works: whether Codex passes `OSC7577_TOKEN` on to its hooks, and whether the hook has a
-   terminal to write to (`rexkeep report` tries the terminal of the `codex` process first,
-   then `/dev/tty`). `rexkeep report` prints nothing on success; run it by hand inside the
+   terminal to write to (`rex-restore report` tries the terminal of the `codex` process first,
+   then `/dev/tty`). `rex-restore report` prints nothing on success; run it by hand inside the
    hook's environment to see an error.
 3. **Live server, reading only.** In a pane where an agent was started after `PATH` was
-   fixed: `rexkeep doctor` lists the pane's resume records and Rex's verdict.
+   fixed: `rex-restore doctor` lists the pane's resume records and Rex's verdict.
 
 ## v0.2: socket transport (2026-12-14)
 
-Checked against a throwaway Rex 1.0.1 server (API revision 31) with rexkeep's own client:
+Checked against a throwaway Rex 1.0.1 server (API revision 31) with rex-restore's own client:
 
 - **The protocol is as documented** (`GET /llms.txt` on the socket). Connecting, the WebSocket
   upgrade and hello/welcome take 0.6–2.3 ms; a request takes 0.3–0.9 ms; `format` of a 2.7 MB
@@ -183,7 +186,7 @@ Checked against a throwaway Rex 1.0.1 server (API revision 31) with rexkeep's ow
   to session …`). `session.attach_all` makes every session usable without making the connection
   a viewer of any; with `event_scope: "all"` it also delivers block events.
 - **An event's `payload` is, byte for byte, the line `rex events --all --json` prints**, and
-  `server.status` and `session.list` have the fields rexkeep reads from `whoami --json` and
+  `server.status` and `session.list` have the fields rex-restore reads from `whoami --json` and
   `ls --json`. The socket client therefore sits behind the same three methods as the CLI one.
 - **Detached blocks** (in no window) are missing from `session.view` and from
   `rex session inspect`, and present in `session.list_blocks` with `placement: "detached"`.
@@ -217,17 +220,17 @@ lines a second, over 30 s, daemon at its default settings:
 | Server CPU | 2.0 s | 4.4 s |
 | Child processes of the daemon at once | 0 | up to 3 |
 
-A save from the prompt (`rexkeep snap`) of the 2.7 MB pane took 0.11 s on the socket and 0.21 s
+A save from the prompt (`rex-restore snap`) of the 2.7 MB pane took 0.11 s on the socket and 0.21 s
 through the command, and wrote the same bytes. Concurrency stays at two captures at a time:
 with five busy panes each is still saved once a second.
 
-The end-to-end suite passes on both transports (`REXKEEP_E2E_TRANSPORT=cli` for the command),
+The end-to-end suite passes on both transports (`REXRESTORE_E2E_TRANSPORT=cli` for the command),
 including the loss-window case, and on the socket checks that the daemon has no child process.
 
 Not checked: a server that speaks a newer revision than 31 (the hello asks for 31 exactly; such
 a server translates, and replay stays off as before), a server reached over TCP or Tailscale
-(the `rex` command is used), and Linux, where Rex's default socket path is not known to rexkeep
-and the socket is used only when `REX_SERVER` or `REXKEEP_SERVER` names it.
+(the `rex` command is used), and Linux, where Rex's default socket path is not known to rex-restore
+and the socket is used only when `REX_SERVER` or `REXRESTORE_SERVER` names it.
 
 ### After the reviews of phases 5 and 6 (2026-12-14)
 
@@ -284,14 +287,14 @@ The remaining low ones were taken up after that:
   that is an argument of another program is no longer read as the shell's.
 - A leading assignment with a substitution in it (`PATH=$(pwd)/bin:$PATH git push`) is an
   assignment: the command after it is looked at.
-- bash: direnv's hook, when rexkeep runs it early, runs where no local variable can take
+- bash: direnv's hook, when rex-restore runs it early, runs where no local variable can take
   what an `.envrc` exports. It is also run early when a Python environment is to be put
   back, which then goes over direnv's; one that cannot be activated keeps the command from
   running by itself.
 - bash: a repeated `cmd |& other` is recognised as the line that runs.
 - A value that showed over direnv's at the shell's first prompt, before the pane did
   anything, is a startup file's doing and is not saved (`live/env_base_over`).
-- The Codex hook file is backed up before a rewrite unless it reads exactly as rexkeep wrote
+- The Codex hook file is backed up before a rewrite unless it reads exactly as rex-restore wrote
   it; the copy kept at a removal is written after the file itself.
 - A call on the socket that is given up while it is being sent says so, instead of
   reporting a write that timed out.
@@ -311,7 +314,7 @@ A review of that round (15 findings: 1 high, 4 medium, 10 low; all confirmed, al
 - bash: `set -u` no longer stops the prompt function; a word that only begins with the
   letters of a keyword (`timeout`, `forever`) is not taken to hold the command that runs.
 - A value over direnv's at the baseline is a startup file's only in a shell that starts a
-  pane and takes the baseline at its first prompt (`REXKEEP_FRESH`); after `exec zsh` it is
+  pane and takes the baseline at its first prompt (`REXRESTORE_FRESH`); after `exec zsh` it is
   the pane's, as before. A startup file's unsavable value over direnv's is not reported as
   lost.
 - The address check looks at every element of a value and at `DOMAIN/user:password@host`.
@@ -349,7 +352,7 @@ Left as they are, known:
   file) takes its baseline as a shell that carries the pane's own exports: a startup file's
   value over direnv's is then saved as the pane's. Telling it from `exec zsh` typed in a
   pane whose hook was just installed needs something the older shell did not leave.
-- A hook file from before `REXKEEP_FRESH` with a newer binary: the same. The hook and the
+- A hook file from before `REXRESTORE_FRESH` with a newer binary: the same. The hook and the
   binary are installed together.
 - `time repeat 3 git push`: the command behind `repeat` is found only where `repeat` starts
   the command.

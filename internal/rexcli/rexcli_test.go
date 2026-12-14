@@ -7,7 +7,7 @@ import (
 )
 
 func TestSocket(t *testing.T) {
-	t.Setenv("REXKEEP_TRANSPORT", "")
+	t.Setenv("REXRESTORE_TRANSPORT", "")
 	for server, want := range map[string]string{
 		"unix:///tmp/rk/s.sock": "/tmp/rk/s.sock",
 		"unix:///Users/me/Library/Application%20Support/rex/server.sock": "/Users/me/Library/Application Support/rex/server.sock",
@@ -26,7 +26,7 @@ func TestSocket(t *testing.T) {
 		}
 	}
 
-	// No server named: Rex's default socket, where rexkeep knows it.
+	// No server named: Rex's default socket, where rex-restore knows it.
 	path, named := (&Client{}).Socket()
 	if named {
 		t.Error("the default socket counts as named")
@@ -39,9 +39,9 @@ func TestSocket(t *testing.T) {
 	}
 
 	for _, v := range []string{"cli", "CLI"} {
-		t.Setenv("REXKEEP_TRANSPORT", v)
+		t.Setenv("REXRESTORE_TRANSPORT", v)
 		if path, _ := (&Client{Server: "unix:///tmp/rk/s.sock"}).Socket(); path != "" {
-			t.Errorf("REXKEEP_TRANSPORT=%s still gives the socket", v)
+			t.Errorf("REXRESTORE_TRANSPORT=%s still gives the socket", v)
 		}
 	}
 }

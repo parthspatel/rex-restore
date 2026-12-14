@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"rexkeep/internal/rexcli"
+	"rex-restore/internal/rexcli"
 )
 
 func TestOpen(t *testing.T) {
-	t.Setenv("REXKEEP_TRANSPORT", "")
+	t.Setenv("REXRESTORE_TRANSPORT", "")
 	// A short path: a unix socket's has room for about a hundred bytes.
 	dir, err := os.MkdirTemp("/tmp", "rk-tr-")
 	if err != nil {
@@ -39,12 +39,12 @@ func TestOpen(t *testing.T) {
 	done()
 
 	// The socket is asked not to be used.
-	t.Setenv("REXKEEP_TRANSPORT", "cli")
+	t.Setenv("REXRESTORE_TRANSPORT", "cli")
 	cli.Server = "unix://" + filepath.Join(dir, "none.sock")
 	if _, kind, _, _, err := Open(ctx, cli, false); err != nil || kind != CLI {
-		t.Errorf("REXKEEP_TRANSPORT=cli: %q %v", kind, err)
+		t.Errorf("REXRESTORE_TRANSPORT=cli: %q %v", kind, err)
 	}
-	t.Setenv("REXKEEP_TRANSPORT", "")
+	t.Setenv("REXRESTORE_TRANSPORT", "")
 
 	// Something listens but is not Rex: the command, and the reason.
 	path := filepath.Join(dir, "other.sock")

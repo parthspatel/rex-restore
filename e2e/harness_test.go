@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"rexkeep/internal/daemon"
-	"rexkeep/internal/rexcli"
+	"rex-restore/internal/daemon"
+	"rex-restore/internal/rexcli"
 )
 
 const prompt = "e2e% "
@@ -42,20 +42,20 @@ type harness struct {
 
 // passEnv are the only variables of the caller that reach the server, its
 // panes and the client calls. In particular nothing that names another Rex
-// server or changes rexkeep's behaviour gets through. SHELL is not passed: the
+// server or changes rex-restore's behaviour gets through. SHELL is not passed: the
 // panes always run zsh, whatever the caller's login shell is.
 var passEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR", "__NIX_DARWIN_SET_ENVIRONMENT_DONE"}
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	var rexBin string
-	if p := os.Getenv("REXKEEP_E2E_REX"); p != "" {
+	if p := os.Getenv("REXRESTORE_E2E_REX"); p != "" {
 		rexBin = p
 	} else if c, err := rexcli.New(); err == nil {
 		rexBin = c.Bin
 	}
 	if st, err := os.Stat(rexBin); err != nil || st.IsDir() {
-		t.Skip("SKIP: no rex binary found; set REXKEEP_E2E_REX")
+		t.Skip("SKIP: no rex binary found; set REXRESTORE_E2E_REX")
 	}
 	// Not t.TempDir(): macOS temp paths are too long for a socket address.
 	dir, err := os.MkdirTemp("/tmp", "rk-e2e-")
@@ -85,42 +85,42 @@ func newHarness(t *testing.T) *harness {
 	h.env = append(h.env,
 		"SHELL="+zsh,
 		"ZDOTDIR="+filepath.Join(dir, "zdot"),
-		"REXKEEP_SERVER="+h.addr(),
-		"REXKEEP_STATE_DIR="+filepath.Join(dir, "rk"),
-		"REXKEEP_REX="+rexBin,
-		"REXKEEP_POLICY="+filepath.Join(dir, "policy"),
+		"REXRESTORE_SERVER="+h.addr(),
+		"REXRESTORE_STATE_DIR="+filepath.Join(dir, "rk"),
+		"REXRESTORE_REX="+rexBin,
+		"REXRESTORE_POLICY="+filepath.Join(dir, "policy"),
 		"E2E_DIR="+dir,
-		// "cli" makes rexkeep run rex for every question, as it does when
+		// "cli" makes rex-restore run rex for every question, as it does when
 		// the server has no local socket; otherwise it uses the socket.
-		"REXKEEP_TRANSPORT="+os.Getenv("REXKEEP_E2E_TRANSPORT"),
+		"REXRESTORE_TRANSPORT="+os.Getenv("REXRESTORE_E2E_TRANSPORT"),
 	)
 
-	h.keepBin = os.Getenv("REXKEEP_E2E_BIN")
+	h.keepBin = os.Getenv("REXRESTORE_E2E_BIN")
 	if h.keepBin == "" {
-		h.keepBin = filepath.Join(dir, "bin", "rexkeep")
-		build := exec.Command("go", "build", "-o", h.keepBin, "rexkeep/cmd/rexkeep")
+		h.keepBin = filepath.Join(dir, "bin", "rex-restore")
+		build := exec.Command("go", "build", "-o", h.keepBin, "rex-restore/cmd/rex-restore")
 		build.Env = append(os.Environ(), "GOCACHE="+filepath.Join(dir, "gocache"), "GOFLAGS=-modcacherw")
 		if out, err := build.CombinedOutput(); err != nil {
-			t.Fatalf("building rexkeep: %v\n%s", err, out)
+			t.Fatalf("building rex-restore: %v\n%s", err, out)
 		}
 	}
 	hook, err := exec.Command(h.keepBin, "hook", "zsh").Output()
 	if err != nil {
-		t.Fatalf("rexkeep hook zsh: %v", err)
+		t.Fatalf("rex-restore hook zsh: %v", err)
 	}
-	h.write("zdot/rexkeep.zsh", string(hook))
+	h.write("zdot/rex-restore.zsh", string(hook))
 
 	// The first line matters: /etc/zshrc points HISTFILE at the real history
 	// file even with a ZDOTDIR of our own.
 	common := "unset HISTFILE; SAVEHIST=0\n" +
-		fmt.Sprintf("export REX_SERVER=%q REXKEEP_SERVER=%q E2E_DIR=%q\n", h.addr(), h.addr(), dir) +
-		fmt.Sprintf("export REXKEEP_TRANSPORT=%q\n", os.Getenv("REXKEEP_E2E_TRANSPORT")) +
+		fmt.Sprintf("export REX_SERVER=%q REXRESTORE_SERVER=%q E2E_DIR=%q\n", h.addr(), h.addr(), dir) +
+		fmt.Sprintf("export REXRESTORE_TRANSPORT=%q\n", os.Getenv("REXRESTORE_E2E_TRANSPORT")) +
 		fmt.Sprintf("path=(%q $path)\n", filepath.Join(dir, "bin"))
 	h.write("zdot/.zshrc", common+
-		fmt.Sprintf("export REXKEEP_STATE_DIR=%q REXKEEP_BIN=%q REXKEEP_REX=%q REXKEEP_POLICY=%q\n",
+		fmt.Sprintf("export REXRESTORE_STATE_DIR=%q REXRESTORE_BIN=%q REXRESTORE_REX=%q REXRESTORE_POLICY=%q\n",
 			filepath.Join(dir, "rk"), h.keepBin, rexBin, filepath.Join(dir, "policy"))+
 		"[[ -r $E2E_DIR/rc-extra.zsh ]] && source $E2E_DIR/rc-extra.zsh\n"+
-		fmt.Sprintf("source %q\n", filepath.Join(dir, "zdot", "rexkeep.zsh"))+
+		fmt.Sprintf("source %q\n", filepath.Join(dir, "zdot", "rex-restore.zsh"))+
 		// What a .zshrc does after the hook line.
 		"[[ -r $E2E_DIR/rc-after.zsh ]] && source $E2E_DIR/rc-after.zsh\n"+
 		"PS1='e2e%# '\n")
@@ -279,7 +279,7 @@ func (h *harness) startDaemon() {
 	}
 	defer log.Close()
 	h.daemon = exec.Command(h.keepBin, "daemon")
-	h.daemon.Env = append(append([]string{}, h.env...), "REXKEEP_LOG=debug")
+	h.daemon.Env = append(append([]string{}, h.env...), "REXRESTORE_LOG=debug")
 	h.daemon.Stdout, h.daemon.Stderr = log, log
 	if err := h.daemon.Start(); err != nil {
 		h.t.Fatal(err)
@@ -297,7 +297,7 @@ func (h *harness) checkTransport() {
 		return // it never met a server
 	}
 	want := "by=socket"
-	if strings.EqualFold(os.Getenv("REXKEEP_E2E_TRANSPORT"), "cli") {
+	if strings.EqualFold(os.Getenv("REXRESTORE_E2E_TRANSPORT"), "cli") {
 		want = "by=cli"
 	}
 	if !strings.Contains(string(log), want) || strings.Contains(string(log), "socket cannot be used") {
@@ -333,7 +333,7 @@ func (h *harness) cleanup() {
 			}
 		}
 	}
-	if os.Getenv("REXKEEP_E2E_KEEP") != "" {
+	if os.Getenv("REXRESTORE_E2E_KEEP") != "" {
 		h.t.Logf("work directory kept: %s", h.dir)
 		return
 	}
@@ -371,7 +371,7 @@ var (
 )
 
 // newPane opens a session with one pane. zdot picks the rc file: "zdot" has
-// the rexkeep hook, "zdot-plain" does not.
+// the rex-restore hook, "zdot-plain" does not.
 func (h *harness) newPane(name, zdot string) *pane {
 	h.t.Helper()
 	shell := "zsh"
@@ -395,7 +395,7 @@ func (h *harness) newPane(name, zdot string) *pane {
 }
 
 // useBash makes bash the shell of every pane of this harness, with the
-// rexkeep hook in its startup file. Call it before the first pane.
+// rex-restore hook in its startup file. Call it before the first pane.
 //
 // Rex starts the account's login shell whatever SHELL says, and with the
 // account's real home directory. So the panes start zsh as always, with a
@@ -405,20 +405,20 @@ func (h *harness) useBash(bash string) {
 	h.t.Helper()
 	hook, err := exec.Command(h.keepBin, "hook", "bash").Output()
 	if err != nil {
-		h.t.Fatalf("rexkeep hook bash: %v", err)
+		h.t.Fatalf("rex-restore hook bash: %v", err)
 	}
 	if err := os.MkdirAll(filepath.Join(h.dir, "zdot-bash"), 0o700); err != nil {
 		h.t.Fatal(err)
 	}
-	h.write("rexkeep.bash", string(hook))
+	h.write("rex-restore.bash", string(hook))
 	h.write("bashrc", "unset HISTFILE\n"+
-		fmt.Sprintf("export REX_SERVER=%q REXKEEP_SERVER=%q E2E_DIR=%q\n", h.addr(), h.addr(), h.dir)+
-		fmt.Sprintf("export REXKEEP_TRANSPORT=%q\n", os.Getenv("REXKEEP_E2E_TRANSPORT"))+
+		fmt.Sprintf("export REX_SERVER=%q REXRESTORE_SERVER=%q E2E_DIR=%q\n", h.addr(), h.addr(), h.dir)+
+		fmt.Sprintf("export REXRESTORE_TRANSPORT=%q\n", os.Getenv("REXRESTORE_E2E_TRANSPORT"))+
 		fmt.Sprintf("PATH=%q:$PATH\n", filepath.Join(h.dir, "bin"))+
-		fmt.Sprintf("export REXKEEP_STATE_DIR=%q REXKEEP_BIN=%q REXKEEP_REX=%q REXKEEP_POLICY=%q\n",
+		fmt.Sprintf("export REXRESTORE_STATE_DIR=%q REXRESTORE_BIN=%q REXRESTORE_REX=%q REXRESTORE_POLICY=%q\n",
 			filepath.Join(h.dir, "rk"), h.keepBin, h.rexBin, filepath.Join(h.dir, "policy"))+
 		"[ -r \"$E2E_DIR/rc-extra.zsh\" ] && . \"$E2E_DIR/rc-extra.zsh\"\n"+
-		fmt.Sprintf(". %q\n", filepath.Join(h.dir, "rexkeep.bash"))+
+		fmt.Sprintf(". %q\n", filepath.Join(h.dir, "rex-restore.bash"))+
 		"PS1='e2e% '\n")
 	h.write("zdot-bash/.zshrc", "unset HISTFILE; SAVEHIST=0\n"+
 		fmt.Sprintf("exec %q --noprofile --rcfile %q -i\n", bash, filepath.Join(h.dir, "bashrc")))

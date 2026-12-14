@@ -1,4 +1,4 @@
-// Package install sets rexkeep up for one user and removes it again.
+// Package install sets rex-restore up for one user and removes it again.
 //
 // It touches three things: the shell hooks (copied to a data directory), a
 // marked block in each shell rc file that sources them, and a launchd agent
@@ -17,21 +17,21 @@ import (
 	"strings"
 	"time"
 
-	"rexkeep/shell"
+	"rex-restore/shell"
 )
 
 const (
 	// Label names the launchd agent.
-	Label = "io.rexkeep.daemon"
+	Label = "io.rex-restore.daemon"
 
-	begin = "# >>> rexkeep >>>"
-	end   = "# <<< rexkeep <<<"
+	begin = "# >>> rex-restore >>>"
+	end   = "# <<< rex-restore <<<"
 )
 
 // Options select what Install and Uninstall do.
 type Options struct {
 	Home     string    // the user's home directory
-	Bin      string    // absolute path of the rexkeep binary
+	Bin      string    // absolute path of the rex-restore binary
 	NoDaemon bool      // do not load or unload the launchd agent
 	Purge    bool      // Uninstall: also delete saved state
 	StateDir string    // for Purge
@@ -41,9 +41,9 @@ type Options struct {
 // DataDir is where the hooks are copied to.
 func DataDir(home string) string {
 	if d := os.Getenv("XDG_DATA_HOME"); filepath.IsAbs(d) {
-		return filepath.Join(d, "rexkeep")
+		return filepath.Join(d, "rex-restore")
 	}
-	return filepath.Join(home, ".local", "share", "rexkeep")
+	return filepath.Join(home, ".local", "share", "rex-restore")
 }
 
 // PlistPath is the launchd agent's file.
@@ -53,7 +53,7 @@ func PlistPath(home string) string {
 
 // LogPath is where the daemon's output goes.
 func LogPath(home string) string {
-	return filepath.Join(home, "Library", "Logs", "rexkeep", "daemon.log")
+	return filepath.Join(home, "Library", "Logs", "rex-restore", "daemon.log")
 }
 
 type rc struct{ file, hook, content string }
@@ -66,15 +66,15 @@ func rcs(o Options) []rc {
 		zdir = d
 	}
 	return []rc{
-		{filepath.Join(zdir, ".zshrc"), filepath.Join(data, "rexkeep.zsh"), shell.Zsh},
-		{filepath.Join(o.Home, ".bashrc"), filepath.Join(data, "rexkeep.bash"), shell.Bash},
+		{filepath.Join(zdir, ".zshrc"), filepath.Join(data, "rex-restore.zsh"), shell.Zsh},
+		{filepath.Join(o.Home, ".bashrc"), filepath.Join(data, "rex-restore.bash"), shell.Bash},
 	}
 }
 
 // Block returns the lines install adds to an rc file.
 func Block(bin, hook string) string {
 	return begin + "\n" +
-		"export REXKEEP_BIN=" + shQuote(bin) + "\n" +
+		"export REXRESTORE_BIN=" + shQuote(bin) + "\n" +
 		"[ -r " + shQuote(hook) + " ] && . " + shQuote(hook) + "\n" +
 		end + "\n"
 }
@@ -160,7 +160,7 @@ func addBlock(o Options, r rc) error {
 	if err := writeKeepingMode(r.file, []byte(block+stripped), info.Mode().Perm()); err != nil {
 		return err
 	}
-	fmt.Fprintln(o.Out, "shell: added the rexkeep block to", r.file)
+	fmt.Fprintln(o.Out, "shell: added the rex-restore block to", r.file)
 	return nil
 }
 
@@ -193,7 +193,7 @@ func Uninstall(o Options) error {
 			if err != nil {
 				return err
 			}
-			fmt.Fprintln(o.Out, "shell: removed the rexkeep block from", r.file)
+			fmt.Fprintln(o.Out, "shell: removed the rex-restore block from", r.file)
 		}
 	}
 	if err := os.RemoveAll(DataDir(o.Home)); err != nil {
@@ -224,7 +224,7 @@ func strip(s string) (string, bool) {
 }
 
 func writeKeepingMode(path string, data []byte, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".rexkeep-*")
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".rex-restore-*")
 	if err != nil {
 		return err
 	}

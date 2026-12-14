@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"rexkeep/internal/osc7577"
+	"rex-restore/internal/osc7577"
 )
 
 // Shells never own a resume record. A report with a shell's pid would make
@@ -100,9 +100,9 @@ func owner(name string) (proc, error) {
 // runReport tells Rex how to bring a program back after a restart, for
 // programs that do not say so themselves.
 //
-//	rexkeep report --owner NAME [--cwd DIR] -- COMMAND [ARG...]
-//	rexkeep report --owner NAME --clear
-//	rexkeep report --agent codex        (as a Codex SessionStart hook)
+//	rex-restore report --owner NAME [--cwd DIR] -- COMMAND [ARG...]
+//	rex-restore report --owner NAME --clear
+//	rex-restore report --agent codex        (as a Codex SessionStart hook)
 //
 // The record belongs to the nearest process above this one that is called
 // NAME; it goes away when that process exits. Outside a terminal that

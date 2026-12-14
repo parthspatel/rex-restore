@@ -1,6 +1,6 @@
 // Package rexcli calls the Rex server through the rex command-line tool.
 //
-// Every call passes --autostart=false: rexkeep must never start a server, since
+// Every call passes --autostart=false: rex-restore must never start a server, since
 // a server it started would be empty and could be mistaken for the user's own.
 package rexcli
 
@@ -34,13 +34,13 @@ var knownBins = []string{
 }
 
 // New resolves the rex binary and the server from the environment.
-// REXKEEP_REX and REXKEEP_SERVER override what Rex itself sets in a pane.
+// REXRESTORE_REX and REXRESTORE_SERVER override what Rex itself sets in a pane.
 func New() (*Client, error) {
 	bin, err := resolveBin()
 	if err != nil {
 		return nil, err
 	}
-	server := os.Getenv("REXKEEP_SERVER")
+	server := os.Getenv("REXRESTORE_SERVER")
 	if server == "" {
 		server = os.Getenv("REX_SERVER")
 	}
@@ -49,7 +49,7 @@ func New() (*Client, error) {
 
 func resolveBin() (string, error) {
 	var candidates []string
-	if p := os.Getenv("REXKEEP_REX"); p != "" {
+	if p := os.Getenv("REXRESTORE_REX"); p != "" {
 		candidates = append(candidates, p)
 	}
 	if d := os.Getenv("REX_BIN_DIR"); d != "" {
@@ -70,24 +70,24 @@ func resolveBin() (string, error) {
 			return p, nil
 		}
 	}
-	return "", errors.New("rex binary not found; set REXKEEP_REX")
+	return "", errors.New("rex binary not found; set REXRESTORE_REX")
 }
 
 // Socket returns the path of the unix socket the server listens on, for
 // talking to it without the rex command, or "" when there is none to use:
-// the server is not on a local socket, or REXKEEP_TRANSPORT=cli asks for the
+// the server is not on a local socket, or REXRESTORE_TRANSPORT=cli asks for the
 // command. named is false when the path is Rex's default and not one the
 // environment gave: then a missing socket may only mean that this Rex keeps
 // it somewhere else.
 func (c *Client) Socket() (path string, named bool) {
-	if strings.EqualFold(os.Getenv("REXKEEP_TRANSPORT"), "cli") {
+	if strings.EqualFold(os.Getenv("REXRESTORE_TRANSPORT"), "cli") {
 		return "", false
 	}
 	return c.SocketPath()
 }
 
-// SocketPath is Socket without regard to REXKEEP_TRANSPORT: where the
-// server's socket is, whether or not rexkeep talks over it.
+// SocketPath is Socket without regard to REXRESTORE_TRANSPORT: where the
+// server's socket is, whether or not rex-restore talks over it.
 func (c *Client) SocketPath() (path string, named bool) {
 	if c.Server == "" {
 		if runtime.GOOS != "darwin" {

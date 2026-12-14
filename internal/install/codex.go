@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// codexMark is how rexkeep's entry in Codex's hooks file is recognised.
+// codexMark is how rex-restore's entry in Codex's hooks file is recognised.
 const codexMark = "report --agent codex"
 
 // CodexHooksPath is Codex's hooks file.
@@ -32,11 +32,11 @@ func codexEntry(bin string) map[string]any {
 	return map[string]any{"hooks": []any{map[string]any{"type": "command", "command": CodexCommand(bin)}}}
 }
 
-// CodexHook adds rexkeep's SessionStart hook to Codex's hooks file, or with
+// CodexHook adds rex-restore's SessionStart hook to Codex's hooks file, or with
 // remove set takes it out again. Everything else in the file is kept, though
 // the file is written anew: its keys come out sorted and its layout changes,
-// so the file as it was before rexkeep first changed it is kept beside it as
-// hooks.json.rexkeep-backup.
+// so the file as it was before rex-restore first changed it is kept beside it as
+// hooks.json.rex-restore-backup.
 //
 // A file that is a symbolic link is managed by something else (Home Manager,
 // a dotfiles tool) and is left alone; the entry to add is printed instead.
@@ -76,7 +76,7 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 	default:
 		return err
 	}
-	// A file that reads exactly as rexkeep writes one is rexkeep's own
+	// A file that reads exactly as rex-restore writes one is rex-restore's own
 	// output, not the user's file as it was.
 	own := false
 	if orig != nil {
@@ -103,7 +103,7 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 			kept = append(kept, e)
 			continue
 		}
-		// The first of rexkeep's entries stays where it is, with whatever
+		// The first of rex-restore's entries stays where it is, with whatever
 		// the user has added to it (a matcher, a timeout); only its command
 		// is set, and not even that if the user has written more into the
 		// command itself. Any further one is a leftover and goes.
@@ -156,14 +156,14 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 		if st, err := os.Stat(path); err == nil {
 			mode = st.Mode().Perm()
 		}
-		// The backup is the file as it was before rexkeep first touched
-		// it. No later run replaces it: not one that finds rexkeep's entry
+		// The backup is the file as it was before rex-restore first touched
+		// it. No later run replaces it: not one that finds rex-restore's entry
 		// in the file, and not one after the entry was removed, when the
-		// file is already one rexkeep has written.
-		// Nor is a file that holds rexkeep's entry and reads as rexkeep
+		// file is already one rex-restore has written.
+		// Nor is a file that holds rex-restore's entry and reads as rex-restore
 		// wrote it ever the backup: that is not the user's file as it
 		// was. One the user has written into since is kept.
-		backup := path + ".rexkeep-backup"
+		backup := path + ".rex-restore-backup"
 		if _, err := os.Lstat(backup); errors.Is(err, os.ErrNotExist) && !(had && own) {
 			if err := writeKeepingMode(backup, orig, mode); err != nil {
 				return err
@@ -179,12 +179,12 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 		// Settings of the user's go with the entry. Keep the file as it
 		// was, so they are not gone for good.
 		// Under a name that is free: an earlier copy is not replaced.
-		before := path + ".rexkeep-removed"
+		before := path + ".rex-restore-removed"
 		for n := 2; n < 100; n++ {
 			if _, err := os.Lstat(before); errors.Is(err, os.ErrNotExist) {
 				break
 			}
-			before = fmt.Sprintf("%s.rexkeep-removed.%d", path, n)
+			before = fmt.Sprintf("%s.rex-restore-removed.%d", path, n)
 		}
 		if _, err := os.Lstat(before); !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%s was changed, but the file as it was could not be kept: no free name beside it (%s exists)", path, before)
@@ -202,7 +202,7 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 	return nil
 }
 
-// encode writes a hooks file the way rexkeep does.
+// encode writes a hooks file the way rex-restore does.
 func encode(doc map[string]any) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
@@ -214,7 +214,7 @@ func encode(doc map[string]any) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// plain reports whether a command isOurs has accepted is the one rexkeep
+// plain reports whether a command isOurs has accepted is the one rex-restore
 // writes: one word, the program, before the arguments. Anything more in
 // front (a variable, a wrapper) is the user's.
 func plain(cmd string) bool {
@@ -256,7 +256,7 @@ func command(entry any) string {
 	return cmd
 }
 
-// isOurs reports whether a SessionStart entry holds rexkeep's command and
+// isOurs reports whether a SessionStart entry holds rex-restore's command and
 // nothing else. An entry the user extended with other commands is theirs.
 func isOurs(entry any) bool {
 	e, ok := entry.(map[string]any)
@@ -291,7 +291,7 @@ func extended(entry any) bool {
 	return false
 }
 
-// CodexHookBinary returns the program rexkeep's entry in Codex's hooks file
+// CodexHookBinary returns the program rex-restore's entry in Codex's hooks file
 // runs, and whether there is such an entry.
 func CodexHookBinary(home string) (bin string, found bool) {
 	data, err := os.ReadFile(CodexHooksPath(home))

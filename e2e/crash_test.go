@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const divider = "restored by rexkeep"
+const divider = "restored by rex-restore"
 
 var tick = regexp.MustCompile(`TICK-(\d+)`)
 
@@ -39,7 +39,7 @@ func TestCrashRestore(t *testing.T) {
 	// killed. Lower the bar for "the server outlived the command's start".
 	// The wait before an auto-run is long enough for the test to press a key
 	// in it.
-	h.write("rc-extra.zsh", "export REXKEEP_MIN_UPTIME=2 REXKEEP_AUTO_DELAY=8\n")
+	h.write("rc-extra.zsh", "export REXRESTORE_MIN_UPTIME=2 REXRESTORE_AUTO_DELAY=8\n")
 	h.start()
 	h.startDaemon()
 
@@ -282,29 +282,29 @@ func TestGuardHoldsQuickDeath(t *testing.T) {
 }
 
 // TestStandsBackWhenRexResumes: Rex itself starts a program again in a pane
-// (here through a detect rule). The command rexkeep saved for that pane must
+// (here through a detect rule). The command rex-restore saved for that pane must
 // not run a second time when the resumed program ends.
 func TestStandsBackWhenRexResumes(t *testing.T) {
 	h := newHarness(t)
 	h.write("init.lua", `rex.set("resume.trust.sleeper", { command = { "sleep", "600" }, detect = true })`+"\n")
 	h.write("policy", "auto sleep\n")
-	// The wait before rexkeep's own run is far longer than the time Rex is
+	// The wait before rex-restore's own run is far longer than the time Rex is
 	// given to resume: a program in the foreground within that time was
-	// started by Rex, not by rexkeep.
-	h.write("rc-extra.zsh", "export REXKEEP_MIN_UPTIME=2 REXKEEP_AUTO_DELAY=40\n")
+	// started by Rex, not by rex-restore.
+	h.write("rc-extra.zsh", "export REXRESTORE_MIN_UPTIME=2 REXRESTORE_AUTO_DELAY=40\n")
 	h.start()
 	h.startDaemon()
 	p := h.newPane("resumed", "zdot")
 	p.run("sleep 600")
 	p.waitProgram("sleep")
-	time.Sleep(4 * time.Second) // outlive REXKEEP_MIN_UPTIME, and let Rex detect it
+	time.Sleep(4 * time.Second) // outlive REXRESTORE_MIN_UPTIME, and let Rex detect it
 
 	h.crash()
 	h.start()
 	// Rex runs the program again by itself; the shell never shows a prompt.
 	h.waitFor("Rex to resume the program", 15*time.Second, func() bool { return p.program() == "sleep" })
 	if strings.Contains(p.screen(), "any key cancels") {
-		t.Fatal("rexkeep started its own countdown in a pane Rex resumed")
+		t.Fatal("rex-restore started its own countdown in a pane Rex resumed")
 	}
 	time.Sleep(7 * time.Second) // long enough to count as a resume that worked
 	p.key("ctrl+c")
@@ -327,7 +327,7 @@ func TestStandsBackWhenRexResumes(t *testing.T) {
 // stood for, and runs by itself only while the alias still stands for it.
 func TestAliases(t *testing.T) {
 	h := newHarness(t)
-	h.write("rc-extra.zsh", "export REXKEEP_MIN_UPTIME=2 REXKEEP_AUTO_DELAY=1\nalias eb='e2e-auto'\n")
+	h.write("rc-extra.zsh", "export REXRESTORE_MIN_UPTIME=2 REXRESTORE_AUTO_DELAY=1\nalias eb='e2e-auto'\n")
 	h.start()
 	h.startDaemon()
 	kept := h.newPane("kept", "zdot")
@@ -342,7 +342,7 @@ func TestAliases(t *testing.T) {
 	if data, _ := os.ReadFile(filepath.Join(kept.dir(), "live", "running")); string(data) != "eb y\ne2e-auto y\n" {
 		t.Fatalf("recorded command = %q", data)
 	}
-	time.Sleep(3 * time.Second) // outlive REXKEEP_MIN_UPTIME
+	time.Sleep(3 * time.Second) // outlive REXRESTORE_MIN_UPTIME
 
 	h.crash()
 	h.start()
@@ -370,7 +370,7 @@ func TestAliases(t *testing.T) {
 func TestEnvironment(t *testing.T) {
 	h := newHarness(t)
 	h.write("policy", "auto e2e-env\n")
-	h.write("rc-extra.zsh", "export REXKEEP_MIN_UPTIME=2 REXKEEP_AUTO_DELAY=1\n")
+	h.write("rc-extra.zsh", "export REXRESTORE_MIN_UPTIME=2 REXRESTORE_AUTO_DELAY=1\n")
 	h.write("rc-after.zsh", "export AWS_REGION=from-zshrc\n")
 	h.write("kube", "x\n")
 	h.start()
@@ -403,7 +403,7 @@ func TestEnvironment(t *testing.T) {
 	a.waitProgram("sleep")
 	b.waitProgram("sleep")
 	c.waitProgram("sleep")
-	time.Sleep(3 * time.Second) // outlive REXKEEP_MIN_UPTIME
+	time.Sleep(3 * time.Second) // outlive REXRESTORE_MIN_UPTIME
 	if err := os.Remove(filepath.Join(h.dir, "kube")); err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +446,7 @@ func TestEnvironment(t *testing.T) {
 			t.Fatalf("pane c's command ran %d times, want 1: it has lost its directory", n)
 		}
 	}
-	if !strings.Contains(b.screen(), "rexkeep: not restored: KUBECONFIG names no file") {
+	if !strings.Contains(b.screen(), "rex-restore: not restored: KUBECONFIG names no file") {
 		t.Errorf("the lost variable was not named in the pane:\n%s", tail(b.screen()))
 	}
 	if _, err := os.Stat(filepath.Join(h.dir, "pwned")); err == nil {
@@ -458,8 +458,8 @@ func TestEnvironment(t *testing.T) {
 var standinSource string
 
 // TestReporterMakesRexResumeAnAgent: Rex 1.0.1 has a rule for Codex but
-// Codex does not report itself. With "rexkeep report" as its hook, Rex holds
-// a trusted record and runs "codex resume <id>" after a crash, and rexkeep
+// Codex does not report itself. With "rex-restore report" as its hook, Rex holds
+// a trusted record and runs "codex resume <id>" after a crash, and rex-restore
 // stands back.
 //
 // The agent is a stand-in built from testdata/standin; the real Codex is not
@@ -478,7 +478,7 @@ func TestReporterMakesRexResumeAnAgent(t *testing.T) {
 		t.Fatalf("building the stand-in: %v\n%s", err, out)
 	}
 	const session = "0199a1b2-c3d4-7e5f-8a6b-0123456789ab"
-	h.write("rc-extra.zsh", "export E2E_SESSION="+session+" REXKEEP_AUTO_DELAY=40\n")
+	h.write("rc-extra.zsh", "export E2E_SESSION="+session+" REXRESTORE_AUTO_DELAY=40\n")
 	h.start()
 	h.startDaemon()
 	p := h.newPane("agent", "zdot")
@@ -509,7 +509,7 @@ func TestReporterMakesRexResumeAnAgent(t *testing.T) {
 	})
 	p.waitScreen("STANDIN READY " + session)
 	if strings.Contains(p.screen(), "any key cancels") {
-		t.Error("rexkeep started a countdown in a pane Rex resumed")
+		t.Error("rex-restore started a countdown in a pane Rex resumed")
 	}
 	// The resumed agent reports again, as the protocol asks.
 	h.waitFor("the resumed agent to have a record again", 10*time.Second, func() bool {
@@ -517,7 +517,7 @@ func TestReporterMakesRexResumeAnAgent(t *testing.T) {
 		return err == nil && json.Unmarshal([]byte(out), &recs) == nil && len(recs.Records) == 1
 	})
 
-	// Once it has run for a while and ends, rexkeep offers nothing more.
+	// Once it has run for a while and ends, rex-restore offers nothing more.
 	time.Sleep(7 * time.Second)
 	p.key("ctrl+c")
 	p.waitPrompt()
@@ -530,7 +530,7 @@ func TestReporterMakesRexResumeAnAgent(t *testing.T) {
 }
 
 // TestAgentRexDoesNotResume: an agent without a record (no reporter) is not
-// brought back by Rex. rexkeep then puts the agent's own way to continue at
+// brought back by Rex. rex-restore then puts the agent's own way to continue at
 // the prompt, and does not run it.
 func TestAgentRexDoesNotResume(t *testing.T) {
 	h := newHarness(t)
@@ -577,7 +577,7 @@ func TestBash(t *testing.T) {
 			fills := strings.TrimSpace(string(major)) >= "4"
 			h := newHarness(t)
 			h.write("policy", "auto e2e-env\n")
-			h.write("rc-extra.zsh", "export REXKEEP_MIN_UPTIME=2 REXKEEP_AUTO_DELAY=1 REXKEEP_MAX_STARTS=9\n")
+			h.write("rc-extra.zsh", "export REXRESTORE_MIN_UPTIME=2 REXRESTORE_AUTO_DELAY=1 REXRESTORE_MAX_STARTS=9\n")
 			h.useBash(bash)
 			h.start()
 			h.startDaemon()
@@ -602,13 +602,13 @@ func TestBash(t *testing.T) {
 				return strings.TrimSpace(string(data)) == "e2e-env b"
 			})
 			want := "b profile=[dev] region=[] kube=[]"
-			time.Sleep(3 * time.Second) // outlive REXKEEP_MIN_UPTIME
+			time.Sleep(3 * time.Second) // outlive REXRESTORE_MIN_UPTIME
 
 			h.crash()
 			h.start()
 			if !fills {
 				p.waitPrompt()
-				p.waitScreen("rexkeep: was running: e2e-env b (the Up arrow brings it back)")
+				p.waitScreen("rex-restore: was running: e2e-env b (the Up arrow brings it back)")
 				time.Sleep(3 * time.Second)
 				if n := count(h.lines("env.log"), want); n != 1 {
 					t.Fatalf("the command ran %d times before anyone asked, want 1", n)
@@ -632,7 +632,7 @@ func TestBash(t *testing.T) {
 			// time with a long wait, and Ctrl-C during it: the command
 			// stays at the prompt and does not run.
 			time.Sleep(3 * time.Second)
-			h.write("rc-extra.zsh", "export REXKEEP_MIN_UPTIME=2 REXKEEP_AUTO_DELAY=30 REXKEEP_MAX_STARTS=9\n")
+			h.write("rc-extra.zsh", "export REXRESTORE_MIN_UPTIME=2 REXRESTORE_AUTO_DELAY=30 REXRESTORE_MAX_STARTS=9\n")
 			h.crash()
 			h.start()
 			p.waitScreen("any key cancels")
@@ -652,7 +652,7 @@ func TestBash(t *testing.T) {
 // saved. Only the socket transport sees such a pane: the listing the rex
 // command prints leaves it out.
 func TestDetachedPaneIsSaved(t *testing.T) {
-	if strings.EqualFold(os.Getenv("REXKEEP_E2E_TRANSPORT"), "cli") {
+	if strings.EqualFold(os.Getenv("REXRESTORE_E2E_TRANSPORT"), "cli") {
 		t.Skip("SKIP: detached panes are not listed through the rex command")
 	}
 	h := newHarness(t)

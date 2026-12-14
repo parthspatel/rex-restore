@@ -234,7 +234,7 @@ var secretAssign = regexp.MustCompile(`(?i)(password|passwd|pwd|secret|token|api
 
 // UserFile is the file with the user's extra names, one per line.
 func UserFile() string {
-	if p := os.Getenv("REXKEEP_ENV_FILE"); p != "" {
+	if p := os.Getenv("REXRESTORE_ENV_FILE"); p != "" {
 		return p
 	}
 	dir := os.Getenv("XDG_CONFIG_HOME")
@@ -242,7 +242,7 @@ func UserFile() string {
 		home, _ := os.UserHomeDir()
 		dir = filepath.Join(home, ".config")
 	}
-	return filepath.Join(dir, "rexkeep", "env")
+	return filepath.Join(dir, "rex-restore", "env")
 }
 
 // ParseUser reads extra names, one per line. Blank lines and lines starting

@@ -2,7 +2,7 @@
 # Drives the hook's line-init widget in a pseudo-terminal and checks what each
 # key does during the wait before a command runs by itself.
 #
-#   zsh -f countdown.zsh /path/to/rexkeep.zsh
+#   zsh -f countdown.zsh /path/to/rex-restore.zsh
 #
 # The shells it starts read no startup files and have no history file.
 emulate -L zsh
@@ -18,43 +18,43 @@ driver() {
   local name=$1; shift
   {
     print -r -- 'unset HISTFILE; autoload -Uz add-zsh-hook; zmodload -F zsh/files b:zf_chmod b:zf_rm'
-    print -r -- "_rexkeep_dir=$work/block"
-    sed -n '/^_rexkeep_expand() {/,/^}/p; /^_rexkeep_declined() {/,/^}/p; /^_rexkeep_line_init() {/,/^}/p; /^_rexkeep_arm() {/,/^}/p; /^_rexkeep_setenv() {/,/^}/p; /^_rexkeep_env_again() {/,/^}/p' $hook
+    print -r -- "_rex_restore_dir=$work/block"
+    sed -n '/^_rex_restore_expand() {/,/^}/p; /^_rex_restore_declined() {/,/^}/p; /^_rex_restore_line_init() {/,/^}/p; /^_rex_restore_arm() {/,/^}/p; /^_rex_restore_setenv() {/,/^}/p; /^_rex_restore_env_again() {/,/^}/p' $hook
     print -rl -- "$@"
-    print -r -- 'add-zsh-hook precmd _rexkeep_arm'
+    print -r -- 'add-zsh-hook precmd _rex_restore_arm'
   } > $work/$name.zsh
 }
-driver driver '_rexkeep_cmd='\''echo RAN-$((40+2)) end'\'' _rexkeep_run=1'
+driver driver '_rex_restore_cmd='\''echo RAN-$((40+2)) end'\'' _rex_restore_run=1'
 # A command that runs because of what its alias stood for.
 driver same 'alias rr='\''echo RAN-$((40+2))'\' \
-  '_rexkeep_cmd='\''rr end'\'' _rexkeep_run=1 _rexkeep_expect='\''echo RAN-$((40+2)) end'\'
+  '_rex_restore_cmd='\''rr end'\'' _rex_restore_run=1 _rex_restore_expect='\''echo RAN-$((40+2)) end'\'
 driver changed 'alias rr='\''echo RAN-$((40+2)) --force'\' \
-  '_rexkeep_cmd='\''rr end'\'' _rexkeep_run=1 _rexkeep_expect='\''echo RAN-$((40+2)) end'\'
+  '_rex_restore_cmd='\''rr end'\'' _rex_restore_run=1 _rex_restore_expect='\''echo RAN-$((40+2)) end'\'
 driver list 'alias rr='\''echo RAN-$((40+2));'\' \
-  '_rexkeep_cmd='\''rr end'\'' _rexkeep_run=1 _rexkeep_expect='\''echo RAN-$((40+2)) end'\'
+  '_rex_restore_cmd='\''rr end'\'' _rex_restore_run=1 _rex_restore_expect='\''echo RAN-$((40+2)) end'\'
 # No alias when recorded; one of that name in the new shell.
 driver new 'alias echo='\''echo RAN-42 end; echo'\' \
-  '_rexkeep_cmd='\''echo plain'\'' _rexkeep_run=1 _rexkeep_expect='\''echo plain'\'
-driver gone '_rexkeep_cmd='\''rr end'\'' _rexkeep_run=1 _rexkeep_expect='\''echo RAN-$((40+2)) end'\'
+  '_rex_restore_cmd='\''echo plain'\'' _rex_restore_run=1 _rex_restore_expect='\''echo plain'\'
+driver gone '_rex_restore_cmd='\''rr end'\'' _rex_restore_run=1 _rex_restore_expect='\''echo RAN-$((40+2)) end'\'
 driver global 'alias rr='\''echo RAN-$((40+2))'\' 'alias -g end='\''end; echo MORE'\' \
-  '_rexkeep_cmd='\''rr end'\'' _rexkeep_run=1 _rexkeep_expect='\''echo RAN-$((40+2)) end'\'
+  '_rex_restore_cmd='\''rr end'\'' _rex_restore_run=1 _rex_restore_expect='\''echo RAN-$((40+2)) end'\'
 
 # direnv is showing its own value of a variable the pane had set. "under"
-# is what a stand-in for rexkeep says is underneath it.
+# is what a stand-in for rex-restore says is underneath it.
 print -r -- '#!/bin/sh
 [ "$1" = direnv-names ] && cat "$RK_UNDER"
-exit 0' > $work/rexkeep; chmod 700 $work/rexkeep
+exit 0' > $work/rex-restore; chmod 700 $work/rex-restore
 print -r -- 'AWS_PROFILE=dev' > $work/under-same
 print -r -- 'AWS_PROFILE=other' > $work/under-other
 print -r -- 'AWS_PROFILE' > $work/under-none
 for name in same other none; do
-  driver direnv-$name "export REXKEEP_BIN=$work/rexkeep RK_UNDER=$work/under-$name DIRENV_DIFF=x AWS_PROFILE=proj" \
-    '_rexkeep_env=(AWS_PROFILE=dev); _rexkeep_env_again' \
-    '_rexkeep_cmd='\''echo RAN-$((40+2)) end'\'' _rexkeep_run=1'
+  driver direnv-$name "export REXRESTORE_BIN=$work/rex-restore RK_UNDER=$work/under-$name DIRENV_DIFF=x AWS_PROFILE=proj" \
+    '_rex_restore_env=(AWS_PROFILE=dev); _rex_restore_env_again' \
+    '_rex_restore_cmd='\''echo RAN-$((40+2)) end'\'' _rex_restore_run=1'
 done
-driver direnv-unset "export REXKEEP_BIN=$work/rexkeep RK_UNDER=$work/under-none DIRENV_DIFF=x AWS_PROFILE=proj" \
-  '_rexkeep_env=(AWS_PROFILE); _rexkeep_env_again' \
-  '_rexkeep_cmd='\''echo RAN-$((40+2)) end'\'' _rexkeep_run=1'
+driver direnv-unset "export REXRESTORE_BIN=$work/rex-restore RK_UNDER=$work/under-none DIRENV_DIFF=x AWS_PROFILE=proj" \
+  '_rex_restore_env=(AWS_PROFILE); _rex_restore_env_again' \
+  '_rex_restore_cmd='\''echo RAN-$((40+2)) end'\'' _rex_restore_run=1'
 
 typeset -g out
 fails=0
@@ -89,7 +89,7 @@ start() { # delay setting ("" for the default), driver name (optional)
   rm -rf $work/block; mkdir -p $work/block
   # zpty joins its arguments into one command line, so quote what may hold a
   # space, and do not pass the caller's PATH at all.
-  zpty -b z "env -i HOME=/nonexistent TERM=xterm-256color PATH=/usr/bin:/bin ${1:+REXKEEP_AUTO_DELAY=${(q)1}} ${(q)zsh} -f -i"
+  zpty -b z "env -i HOME=/nonexistent TERM=xterm-256color PATH=/usr/bin:/bin ${1:+REXRESTORE_AUTO_DELAY=${(q)1}} ${(q)zsh} -f -i"
   zpty -w z "PS1='P> '; source $work/${2:-driver}.zsh"
 }
 stop() { zpty -d z 2>/dev/null }
@@ -141,7 +141,7 @@ check alias-same $(( a == 0 )) "an alias that expands as recorded runs"
 
 for name in changed gone global list; do
   start 0 $name; collect 1.5; [[ $out == *RAN-42* ]]; a=$?
-  [[ $out == *$'rr end\r\r\nrexkeep: not started: the alias in this line has changed'* ]]; b=$?; stop
+  [[ $out == *$'rr end\r\r\nrex-restore: not started: the alias in this line has changed'* ]]; b=$?; stop
   check alias-$name $(( a != 0 && b == 0 )) "an alias that is $name leaves the command at the prompt"
 done
 
@@ -149,12 +149,14 @@ start 0 new; collect 1.5; [[ $out == *RAN-42* ]]; a=$?
 [[ $out == *'the alias in this line has changed'* ]]; b=$?; stop
 check alias-new $(( a != 0 && b == 0 )) "an alias that did not exist when the line was recorded stops it"
 
-start 0 direnv-same; collect 2.5; ran; a=$?; stop
+# These start a stand-in program at the prompt; on a busy machine that takes
+# a while, so the outcome is waited for and not a fixed time.
+start 0 direnv-same; await $'RAN-42 end\r' 20; ran; a=$?; stop
 check direnv-same $(( a == 0 )) "direnv's value over the saved one is the pane as it was: the command runs"
-start 0 direnv-unset; collect 2.5; ran; a=$?; stop
+start 0 direnv-unset; await $'RAN-42 end\r' 20; ran; a=$?; stop
 check direnv-unset $(( a == 0 )) "direnv's value over a variable the pane had unset, likewise"
 for name in other none; do
-  start 0 direnv-$name; collect 2.5; [[ $out == *RAN-42* ]]; a=$?
+  start 0 direnv-$name; await 'not started automatically' 20; collect 0.8; [[ $out == *RAN-42* ]]; a=$?
   [[ $out == *'not started automatically: direnv has set AWS_PROFILE for this directory'* ]]; b=$?; declined; c=$?; stop
   check direnv-$name $(( a != 0 && b == 0 && c == 0 )) "direnv's value over another than the saved one keeps the command from running"
 done

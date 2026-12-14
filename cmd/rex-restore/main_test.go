@@ -13,7 +13,7 @@ func policyWith(t *testing.T, text string) {
 	if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("REXKEEP_POLICY", p)
+	t.Setenv("REXRESTORE_POLICY", p)
 }
 
 func TestDecide(t *testing.T) {
@@ -62,7 +62,7 @@ func TestDecideBrokenPolicyNeverRuns(t *testing.T) {
 			t.Skip("root reads everything")
 		}
 		policyWith(t, "none stern\n")
-		if err := os.Chmod(os.Getenv("REXKEEP_POLICY"), 0); err != nil {
+		if err := os.Chmod(os.Getenv("REXRESTORE_POLICY"), 0); err != nil {
 			t.Fatal(err)
 		}
 		check(t)

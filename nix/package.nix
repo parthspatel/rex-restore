@@ -1,7 +1,7 @@
 { lib, buildGoModule }:
 
 buildGoModule {
-  pname = "rexkeep";
+  pname = "rex-restore";
   version = "0.2.0";
 
   src = lib.fileset.toSource {
@@ -17,9 +17,9 @@ buildGoModule {
   # No dependencies outside the Go standard library.
   vendorHash = null;
 
-  subPackages = [ "cmd/rexkeep" ];
+  subPackages = [ "cmd/rex-restore" ];
 
-  # subPackages would limit the tests to cmd/rexkeep as well.
+  # subPackages would limit the tests to cmd/rex-restore as well.
   checkPhase = ''
     runHook preCheck
     go test ./...
@@ -27,13 +27,13 @@ buildGoModule {
   '';
 
   postInstall = ''
-    install -Dm644 shell/rexkeep.zsh shell/rexkeep.bash -t $out/share/rexkeep
+    install -Dm644 shell/rex-restore.zsh shell/rex-restore.bash -t $out/share/rex-restore
   '';
 
   meta = {
     description = "Bring back scrollback and running programs after a Rex server restart";
     license = lib.licenses.mit;
-    mainProgram = "rexkeep";
+    mainProgram = "rex-restore";
     platforms = lib.platforms.unix;
   };
 }

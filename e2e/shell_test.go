@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"rexkeep/shell"
+	"rex-restore/shell"
 )
 
 //go:embed testdata/countdown.zsh
@@ -24,7 +24,7 @@ func TestCountdownKeys(t *testing.T) {
 		t.Skip("SKIP: zsh not found")
 	}
 	dir := t.TempDir()
-	hook := filepath.Join(dir, "rexkeep.zsh")
+	hook := filepath.Join(dir, "rex-restore.zsh")
 	script := filepath.Join(dir, "countdown.zsh")
 	if err := os.WriteFile(hook, []byte(shell.Zsh), 0o600); err != nil {
 		t.Fatal(err)
@@ -76,7 +76,7 @@ func TestBashPrompt(t *testing.T) {
 	for _, bash := range bashes() {
 		t.Run(bash, func(t *testing.T) {
 			dir := t.TempDir()
-			hook := filepath.Join(dir, "rexkeep.bash")
+			hook := filepath.Join(dir, "rex-restore.bash")
 			script := filepath.Join(dir, "prompt.bash.zsh")
 			if err := os.WriteFile(hook, []byte(shell.Bash), 0o600); err != nil {
 				t.Fatal(err)

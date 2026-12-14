@@ -1,5 +1,5 @@
 // A stand-in for an agent such as Codex, for the end-to-end tests: a native
-// program that reports itself to the terminal through "rexkeep report", the
+// program that reports itself to the terminal through "rex-restore report", the
 // way the real agent's SessionStart hook would, and then stays in the
 // foreground.
 //
@@ -30,7 +30,7 @@ func main() {
 	log.Close()
 
 	// The hook: a child process that gets the session on standard input.
-	hook := exec.Command(os.Getenv("REXKEEP_BIN"), "report", "--agent", "codex")
+	hook := exec.Command(os.Getenv("REXRESTORE_BIN"), "report", "--agent", "codex")
 	hook.Stdin = strings.NewReader(fmt.Sprintf(`{"session_id": %q, "hook_event_name": "SessionStart"}`, id))
 	if out, err := hook.CombinedOutput(); err != nil {
 		fmt.Printf("STANDIN HOOK FAILED: %v: %s\n", err, out)

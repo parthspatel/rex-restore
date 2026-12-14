@@ -23,13 +23,13 @@ import (
 )
 
 // Divider is the start of the line printed under replayed output.
-const Divider = "── restored by rexkeep"
+const Divider = "── restored by rex-restore"
 
 // Server describes the server run the pane's shell started in.
 type Server struct {
 	Instance string    // changes with every server start
 	Started  time.Time // when this run started
-	APIOK    bool      // false when Rex's API is newer than rexkeep was tested with
+	APIOK    bool      // false when Rex's API is newer than rex-restore was tested with
 }
 
 // Result is what the shell hook should do after the output was printed.

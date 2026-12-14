@@ -89,7 +89,7 @@ func TestParseUser(t *testing.T) {
 
 func TestLoadUser(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "env")
-	t.Setenv("REXKEEP_ENV_FILE", file)
+	t.Setenv("REXRESTORE_ENV_FILE", file)
 	if names, known, err := LoadUser(); names != nil || !known || err != nil {
 		t.Errorf("no file: %v %v %v", names, known, err)
 	}
@@ -597,7 +597,7 @@ func TestUnsetOfAnUnsavedBaselineValueSurvivesRestarts(t *testing.T) {
 	}
 }
 
-// From a review: a line saved by an earlier rexkeep, whose value is no
+// From a review: a line saved by an earlier rex-restore, whose value is no
 // longer one to save, was neither set again nor reported.
 func TestALineSavedUnderEarlierRulesIsReported(t *testing.T) {
 	user := []string{"DB_TARGET"}
@@ -685,7 +685,7 @@ func TestBareAddresses(t *testing.T) {
 func TestOverDirenvAtTheBaselineIsNotThePanes(t *testing.T) {
 	diff := "DIRENV_DIFF=" + direnvDiff(t, map[string]string{}, map[string]string{"AWS_PROFILE": "prod"})
 	dir := t.TempDir()
-	Save(dir, []string{"AWS_PROFILE=dev", diff, "REXKEEP_FRESH=1"}, nil, true, "")
+	Save(dir, []string{"AWS_PROFILE=dev", diff, "REXRESTORE_FRESH=1"}, nil, true, "")
 	Save(dir, []string{"AWS_PROFILE=dev", diff}, nil, false, "")
 	if got, has := env(t, dir, "live", "env")["AWS_PROFILE"]; has {
 		t.Errorf("a startup file's value over direnv's was saved as the pane's: %q", got)
@@ -698,7 +698,7 @@ func TestOverDirenvAtTheBaselineIsNotThePanes(t *testing.T) {
 	if got := env(t, dir, "live", "env")["AWS_PROFILE"]; got != "stage" {
 		t.Errorf("the pane's own value over direnv's: saved %q", got)
 	}
-	// Put back by rexkeep at a restart, the value is the pane's still.
+	// Put back by rex-restore at a restart, the value is the pane's still.
 	os.Rename(filepath.Join(dir, "live"), filepath.Join(dir, "restored"))
 	os.WriteFile(filepath.Join(dir, "env_applied"), []byte("AWS_PROFILE\n"), 0o600)
 	Save(dir, []string{"AWS_PROFILE=stage", diff}, nil, true, "")
@@ -728,7 +728,7 @@ func TestUnsavedStartupValueOverDirenvIsNotLost(t *testing.T) {
 	diff := "DIRENV_DIFF=" + direnvDiff(t, map[string]string{}, map[string]string{"GIT_REMOTE": "ssh://example/x"})
 	envv := []string{"GIT_REMOTE=ssh://git:pw@example.com/org", diff}
 	dir := t.TempDir()
-	Save(dir, append([]string{"REXKEEP_FRESH=1"}, envv...), user, true, "")
+	Save(dir, append([]string{"REXRESTORE_FRESH=1"}, envv...), user, true, "")
 	Save(dir, envv, user, false, "")
 	if data, err := os.ReadFile(filepath.Join(dir, "live", "env")); err == nil && len(data) > 0 {
 		t.Errorf("the pane changed nothing, yet env says:\n%s", data)

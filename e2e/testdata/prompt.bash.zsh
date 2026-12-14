@@ -1,10 +1,10 @@
 #!/bin/zsh -f
-# Drives the bash hook in a pseudo-terminal, with a stand-in for rexkeep and
+# Drives the bash hook in a pseudo-terminal, with a stand-in for rex-restore and
 # without Rex, and checks what is put at the first prompt, what each key does
 # during the wait before a command runs by itself, and which commands are
 # recorded as running.
 #
-#   zsh -f prompt.bash.zsh /path/to/rexkeep.bash /path/to/bash
+#   zsh -f prompt.bash.zsh /path/to/rex-restore.bash /path/to/bash
 #
 # The shells it starts read no startup files and have no history file.
 emulate -L zsh
@@ -20,11 +20,11 @@ major=$($bash -c 'echo ${BASH_VERSINFO[0]}')
 mkdir -p $work/bin
 print -r -- '#!/bin/sh
 case $1 in
-  replay) printf "%s\n" "${REXKEEP_PREFILL_ONLY-}" > "$RK_WORK/only"; cat "$RK_WORK/replay" 2>/dev/null ;;
+  replay) printf "%s\n" "${REXRESTORE_PREFILL_ONLY-}" > "$RK_WORK/only"; cat "$RK_WORK/replay" 2>/dev/null ;;
   direnv-names) cat "$RK_WORK/under" 2>/dev/null ;;
 esac
-exit 0' > $work/bin/rexkeep
-chmod 700 $work/bin/rexkeep
+exit 0' > $work/bin/rex-restore
+chmod 700 $work/bin/rex-restore
 
 typeset -g out
 integer fails=0 answered=0 hold=0
@@ -68,7 +68,7 @@ ${3-}
 source $hook
 ${4-}" > $work/rc
   # "stty sane": zpty starts with echo off, and bash then draws no line.
-  zpty -b z "stty sane; exec env -i HOME=/nonexistent TERM=xterm-256color PATH=/usr/bin:/bin RK_WORK=${(q)work} REX_BLOCK=block:t REXKEEP_STATE_DIR=${(q)work}/state REXKEEP_BIN=${(q)work}/bin/rexkeep ${1:+REXKEEP_AUTO_DELAY=${(q)1}} ${(q)bash} --noprofile --rcfile ${(q)work}/rc -i"
+  zpty -b z "stty sane; exec env -i HOME=/nonexistent TERM=xterm-256color PATH=/usr/bin:/bin RK_WORK=${(q)work} REX_BLOCK=block:t REXRESTORE_STATE_DIR=${(q)work}/state REXRESTORE_BIN=${(q)work}/bin/rex-restore ${1:+REXRESTORE_AUTO_DELAY=${(q)1}} ${(q)bash} --noprofile --rcfile ${(q)work}/rc -i"
 }
 stop() { zpty -d z 2>/dev/null }
 type() { zpty -w -n z "$1" }
@@ -98,7 +98,7 @@ waiting='any key cancels'
 
 if (( major < 4 )); then
   start "" $auto; await 'P> '; collect 3.0; ran; a=$?
-  [[ $out == *'rexkeep: was running: echo RAN-$((40+2)) end (the Up arrow brings it back)'* ]]; b=$?
+  [[ $out == *'rex-restore: was running: echo RAN-$((40+2)) end (the Up arrow brings it back)'* ]]; b=$?
   [[ $(<$work/only) == 1 ]]; c=$?
   type $'\e[A'; collect 0.3; type $'\r'; collect 0.8; ran; d=$?; stop
   check old-bash $(( a != 0 && b == 0 && c == 0 && d == 0 )) "the command is one Up arrow away and never runs by itself"
@@ -161,7 +161,7 @@ else
   check typo $(( a != 0 && b == 0 )) "a delay that is not a number still waits"
 
   start 0 $'prefill\techo RAN-$((40+2)) end\nnote\tsomething to know'; await 'P> '; collect 1.5; ran; a=$?
-  [[ $out == *'rexkeep: something to know'* ]]; c=$?
+  [[ $out == *'rex-restore: something to know'* ]]; c=$?
   type $'\r'; collect 0.8; ran; b=$?; stop
   check prefill $(( a != 0 && b == 0 && c == 0 )) "a command that is only offered waits for Enter, with its note above"
 
@@ -170,7 +170,7 @@ else
 
   hold=1
   start 0 $auto; await 'P> '; type 'echo TYPED'; collect 0.5; hold=0; collect 1.0; ran; a=$?
-  [[ $out == *'rexkeep: was running: echo RAN-$((40+2)) end'* ]]; b=$?
+  [[ $out == *'rex-restore: was running: echo RAN-$((40+2)) end'* ]]; b=$?
   type $'\r'; collect 0.8; [[ $out == *$'\rTYPED\r'* ]]; c=$?; stop
   check type-ahead $(( a != 0 && b == 0 && c == 0 )) "keys typed before the prompt keep the line; the command is only named"
 
@@ -208,19 +208,19 @@ else
   check direnv-other $(( a != 0 && b == 0 && c == 0 )) "direnv's value over another than the saved one keeps the command from running"
   rm -f $work/under
   # From a review: the pane had set a value over direnv's, and direnv's hook
-  # stands after rexkeep's in the prompt's commands. direnv would set its
-  # own value after rexkeep had looked, and the command would run with it.
+  # stands after rex-restore's in the prompt's commands. direnv would set its
+  # own value after rex-restore had looked, and the command would run with it.
   saved=$'env\tAWS_PROFILE=prod\nover\tAWS_PROFILE\nauto\techo RAN-$((40+2)) end $AWS_PROFILE.'
   start 0 $saved '_direnv_hook() { [ -n "$DIRENV_DIFF" ] || export DIRENV_DIFF=x AWS_PROFILE=proj; }; PROMPT_COMMAND=_direnv_hook'
   await 'P> '; collect 1.5; [[ $out == *$'RAN-42 end prod.\r'* ]]; a=$?; stop
-  check direnv-late $(( a == 0 )) "a value set over direnv's is put back also when direnv's hook runs after rexkeep's"
+  check direnv-late $(( a == 0 )) "a value set over direnv's is put back also when direnv's hook runs after rex-restore's"
 
   # direnv's exports are evaluated where its hook is called from. Names an
-  # .envrc may well use must not land on locals of rexkeep's prompt function.
+  # .envrc may well use must not land on locals of rex-restore's prompt function.
   saved=$'env\tAWS_PROFILE=prod\nover\tAWS_PROFILE\nauto\techo RAN-$((40+2)) end $AWS_PROFILE $name $st $pair.'
   start 0 $saved '_direnv_hook() { [ -n "$DIRENV_DIFF" ] || export DIRENV_DIFF=x AWS_PROFILE=proj name=myproj st=kept pair=two; }; PROMPT_COMMAND=_direnv_hook'
   await 'P> '; collect 1.5; [[ $out == *$'RAN-42 end prod myproj kept two.\r'* ]]; a=$?; stop
-  check direnv-locals $(( a == 0 )) "what direnv exports from inside rexkeep's prompt function stays exported"
+  check direnv-locals $(( a == 0 )) "what direnv exports from inside rex-restore's prompt function stays exported"
 
   # An environment the pane had activated over direnv's goes over it again.
   mkdir -p $work/venv/bin
@@ -321,7 +321,7 @@ print -r -- 'bash_preexec_imported=1; preexec_functions=(); __bp_go=
 __bp_arm() { __bp_go=1; }
 __bp_dbg() {
   [ -n "$__bp_go" ] || return 0
-  case $BASH_COMMAND in __bp_*|_rexkeep_*) return 0 ;; esac
+  case $BASH_COMMAND in __bp_*|_rex_restore_*) return 0 ;; esac
   __bp_go=
   local f line
   line=$(HISTTIMEFORMAT= builtin history 1 | sed "1 s/^ *[0-9][0-9]*[* ] //")
@@ -351,7 +351,7 @@ if $bash -c '(( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[
   start 0 "" 'PROMPT_COMMAND=("true first")' 'PROMPT_COMMAND+=("true last")'; await 'P> '; collect 0.5
   run 'cat'; a=$REPLY; finish; [[ ! -e $block/live/running ]]; b=$?
   type $'declare -p PROMPT_COMMAND\r'; collect 0.5
-  [[ $out == *'[0]="_rexkeep_precmd" [1]="true first" [2]="true last" [3]="_rexkeep_ready")'* ]]; c=$?; stop
+  [[ $out == *'[0]="_rex_restore_precmd" [1]="true first" [2]="true last" [3]="_rex_restore_ready")'* ]]; c=$?; stop
   check array $(( b == 0 && c == 0 )) "a PROMPT_COMMAND that is an array keeps its form, the hook first and last"
   [[ $a == cat ]]; check array-record $(( $? == 0 )) "and commands are recorded ($a)"
 fi

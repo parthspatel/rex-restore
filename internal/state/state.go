@@ -1,4 +1,4 @@
-// Package state owns rexkeep's files on disk.
+// Package state owns rex-restore's files on disk.
 //
 // Layout, one directory per block (the block ID without its "block:" prefix):
 //
@@ -24,7 +24,7 @@ import (
 
 // Dir returns the state directory. The shell hook computes the same path.
 func Dir() (string, error) {
-	if d := os.Getenv("REXKEEP_STATE_DIR"); d != "" {
+	if d := os.Getenv("REXRESTORE_STATE_DIR"); d != "" {
 		return d, nil
 	}
 	home, err := os.UserHomeDir()
@@ -32,12 +32,12 @@ func Dir() (string, error) {
 		return "", err
 	}
 	if runtime.GOOS == "darwin" {
-		return filepath.Join(home, "Library", "Application Support", "rexkeep"), nil
+		return filepath.Join(home, "Library", "Application Support", "rex-restore"), nil
 	}
 	if d := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(d) {
-		return filepath.Join(d, "rexkeep"), nil
+		return filepath.Join(d, "rex-restore"), nil
 	}
-	return filepath.Join(home, ".local", "state", "rexkeep"), nil
+	return filepath.Join(home, ".local", "state", "rex-restore"), nil
 }
 
 var blockUUID = regexp.MustCompile(`^[0-9a-fA-F-]{8,64}$`)

@@ -54,7 +54,7 @@ func declinedPath(blockDir string) string { return filepath.Join(blockDir, "decl
 func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool, string) {
 	unlock, err := lockDir(blockDir)
 	if err != nil {
-		return false, "rexkeep could not lock its state; not started automatically"
+		return false, "rex-restore could not lock its state; not started automatically"
 	}
 	defer unlock()
 
@@ -138,7 +138,7 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 			why = "nothing shows how long this command ran before Rex stopped; not started automatically"
 		case life < g.MinUptime:
 			led.Held = true
-			why = fmt.Sprintf("Rex stopped %d s after this command started; not started automatically", int(life.Seconds()))
+			why = fmt.Sprintf("Rex stopped %d s after it started; not started automatically", int(life.Seconds()))
 		default:
 			led.Held = false
 		}
@@ -158,7 +158,7 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 	}
 	if why == "" && starts >= g.MaxStarts {
 		if starts >= unknownStarts {
-			why = "rexkeep could not count Rex's recent starts; nothing is started automatically"
+			why = "rex-restore could not count Rex's recent starts; nothing is started automatically"
 		} else {
 			why = fmt.Sprintf("Rex has started %d times in %s; nothing is started automatically", starts, g.Window)
 		}
@@ -169,7 +169,7 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 	}
 	if err != nil && why == "" {
 		// Never run by itself what cannot be recorded.
-		why = "rexkeep could not record this start; not started automatically"
+		why = "rex-restore could not record this start; not started automatically"
 	}
 	return why == "", why
 }

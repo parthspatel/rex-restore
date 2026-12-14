@@ -5,12 +5,12 @@
   lib,
   buildGoModule,
   makeWrapper,
-  rexkeep,
+  rex-restore,
 }:
 
 buildGoModule {
-  pname = "rexkeep-e2e";
-  inherit (rexkeep) version;
+  pname = "rex-restore-e2e";
+  inherit (rex-restore) version;
 
   src = lib.fileset.toSource {
     root = ../.;
@@ -29,7 +29,7 @@ buildGoModule {
   buildPhase = ''
     runHook preBuild
     go vet -tags e2e ./e2e
-    go test -tags e2e -c -o rexkeep-e2e.test ./e2e
+    go test -tags e2e -c -o rex-restore-e2e.test ./e2e
     runHook postBuild
   '';
 
@@ -37,12 +37,12 @@ buildGoModule {
 
   installPhase = ''
     runHook preInstall
-    install -Dm755 rexkeep-e2e.test $out/libexec/rexkeep-e2e.test
-    makeWrapper $out/libexec/rexkeep-e2e.test $out/bin/rexkeep-e2e \
-      --set-default REXKEEP_E2E_BIN ${rexkeep}/bin/rexkeep \
+    install -Dm755 rex-restore-e2e.test $out/libexec/rex-restore-e2e.test
+    makeWrapper $out/libexec/rex-restore-e2e.test $out/bin/rex-restore-e2e \
+      --set-default REXRESTORE_E2E_BIN ${rex-restore}/bin/rex-restore \
       --add-flags "-test.v -test.count=1"
     runHook postInstall
   '';
 
-  meta.mainProgram = "rexkeep-e2e";
+  meta.mainProgram = "rex-restore-e2e";
 }

@@ -3,8 +3,8 @@ package shell
 
 import _ "embed"
 
-//go:embed rexkeep.zsh
+//go:embed rex-restore.zsh
 var Zsh string
 
-//go:embed rexkeep.bash
+//go:embed rex-restore.bash
 var Bash string

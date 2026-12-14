@@ -1,4 +1,6 @@
-# rexkeep v0.2 plan
+# rex-restore v0.2 plan
+
+(Written when the project was called rexkeep; the names have been changed throughout.)
 
 Status: phases 0–6 are built (2026-12-14), one commit each plus review fixes; phase 7 (browser
 panes) and the fish hook are not built, by the owner's decision. What was verified and how is in
@@ -22,10 +24,10 @@ means read from docs or source only. Nothing here was run against the live serve
 | Scrollback is not bounded at 1 MB: 2.0 MB and 6.6 MB captures were seen. | Correct `docs/spikes.md`; tail-only capture in phase 6. |
 | Rex does **not** report Codex ("Rex ships a rule, but nothing reports yet"); the Codex hook from `rex skill setup` produces no resume record (observed with a stand-in). | README is wrong today. Item 6 gains a Codex reporter decision. |
 | Order in a pane Rex resumes is fixed: rc file, `precmd`, `preexec`, program. Replay before Rex's job is safe (observed, zsh only). | Item 4's ordering question is closed for zsh. |
-| direnv prepends its hook, so it always runs before rexkeep's prompt hook. | Environment restore must apply at source time, not at the first prompt. |
+| direnv prepends its hook, so it always runs before rex-restore's prompt hook. | Environment restore must apply at source time, not at the first prompt. |
 | zsh `preexec` gives the alias-expanded line for free. | Item 5 needs no expansion logic. One point is disputed: whether `$2` is cut short on long lines. Phase 2 starts by settling it. |
 | The upstream `rexweb` pane script does not work on Rex 1.0.1 (needs `REX_SESSION`); fix unmerged. rexweb is not installed here. | Item 11 cannot be verified end to end today. |
-| `nix build` probably runs unit tests for `cmd/rexkeep` only (`subPackages`). | Fix in phase 0. |
+| `nix build` probably runs unit tests for `cmd/rex-restore` only (`subPackages`). | Fix in phase 0. |
 
 ## Phases
 
@@ -53,7 +55,7 @@ Everything later depends on being able to rerun the crash test without doing it 
 6. **Bug fixes found by the research:**
    - Broken policy file: cap the result at prefill (`none`/`resume` stay).
    - `block_closed` without a reason: treat as closed after `CloseGrace`.
-   - Hook-written files are mode 0644; make them 0600 (`umask 077` in `_rexkeep_put`).
+   - Hook-written files are mode 0644; make them 0600 (`umask 077` in `_rex_restore_put`).
    - `docs/spikes.md`: scrollback size, Codex, clean stop sends no `block_closed`.
    - README: Codex is not resumed by Rex today; `vibe` has no Rex rule.
 
@@ -62,7 +64,7 @@ shows every package's tests.
 
 ### Phase 1 — Safe auto-run (items 2, 3, and two new bugs)
 
-1. **Carry an un-run command forward.** `rexkeep replay` writes the typed line to
+1. **Carry an un-run command forward.** `rex-restore replay` writes the typed line to
    `blocks/<id>/pending` when it emits prefill or auto; the hook removes it at the first
    `preexec`. Replay uses it when `restored/` has no `running`.
 2. **Stand back when Rex resumes the pane.** If `preexec` runs before the line editor first
@@ -80,7 +82,7 @@ shows every package's tests.
 4. **Cancellable auto-run (item 3).** In the one-shot line-init widget: command in the buffer,
    message, `zle -R`, then `read -t 2 -k 1`. A key is handed back with `zle -U`; Ctrl-C leaves
    the command in the buffer; bracketed paste is enabled before the wait so a paste cannot run
-   it. Delay from `REXKEEP_AUTO_DELAY` (text-parsed; only a literal `0` disables it).
+   it. Delay from `REXRESTORE_AUTO_DELAY` (text-parsed; only a literal `0` disables it).
    Non-blocking alternatives (`zle -F`, `sched`, `TMOUT`) were tested and do not work.
 
 Accept (e2e): kill twice without pressing Enter → command still prefilled; a command that kills
@@ -103,7 +105,7 @@ Known cost: the countdown blocks the line editor for up to 2 s, so an async prom
    on a mismatch.
 5. **Global flags before the subcommand.** Built-in tables for kubectl (from `kubectl options`,
    v1.36.3) and git, used for matching only. An unknown flag stops the walk, so the line falls
-   back to prefill. No user-extensible table in this round. `rexkeep doctor` reports kubectl
+   back to prefill. No user-extensible table in this round. `rex-restore doctor` reports kubectl
    flags missing from the table.
 
 Accept (unit): `k logs -f x` → auto; `gp` (alias of `git push`) → none; `git` aliased to `hub`
@@ -112,12 +114,12 @@ logs` → prefill; `git --git-dir x push` → none.
 
 ### Phase 3 — Per-pane environment (item 1)
 
-1. **Capture in Go, not shell.** The `rexkeep snap` the hook already starts at each prompt
+1. **Capture in Go, not shell.** The `rex-restore snap` the hook already starts at each prompt
    inherits the shell's environment; it filters by an allowlist and writes `live/env` (0600).
    No extra fork; same code for every shell.
 2. **Allowlist, exact names only:** `KUBECONFIG`, `HELM_KUBECONTEXT`, `HELM_NAMESPACE`,
    `AWS_PROFILE`, `AWS_DEFAULT_PROFILE`, `AWS_REGION`, `AWS_DEFAULT_REGION`, `CLOUDSDK_*`
-   (six named ones), `DOCKER_CONTEXT`, `VIRTUAL_ENV`. User additions in `~/.config/rexkeep/env`,
+   (six named ones), `DOCKER_CONTEXT`, `VIRTUAL_ENV`. User additions in `~/.config/rex-restore/env`,
    exact names; a line with `*` is rejected. A fixed never-list (PATH, HOME, shell specials,
    anything lower-case) the user file cannot override. Values with control characters or over
    4 kB are not saved.
@@ -154,16 +156,16 @@ direnv directory keeps its own value; a value containing `$(touch …)` is not e
 3. **Fallback when Rex will not resume.** For class `resume`, replay emits a prefill (never
    auto) of `claude --continue` / `codex resume --last` / `opencode --continue`; phase 1 step 2
    drops it when Rex's job runs.
-4. **Codex reporter.** `rexkeep report --agent codex` as a Codex SessionStart hook: builds the
+4. **Codex reporter.** `rex-restore report --agent codex` as a Codex SessionStart hook: builds the
    OSC 7577 report, writes it to the owner process's tty, never reports with a shell's pid (that
    poisons the pane's record), `--clear` to undo. Installed only by an explicit
-   `rexkeep install --codex-hook`. Owner decision below.
+   `rex-restore install --codex-hook`. Owner decision below.
 5. **OpenCode:** document; the public reporter plugin targets OpenCode 2 and the local one is
    1.19.3, so the working path is the `opencode --continue` prefill. Unverified: OpenCode's
    plugin API (the docs site was blocked by the proxy).
 6. **nvim:** document the three recipes from Rex's docs (reporter plugin, autocmd +
    `:mksession`, detect rule). Each needs a rule in the owner's `~/.config/rex/init.lua`;
-   rexkeep does not edit that file.
+   rex-restore does not edit that file.
 
 Risk to know: Rex's default `claude` rule resumes a session with
 `--dangerously-skip-permissions` if it was started that way.
@@ -186,13 +188,13 @@ Risk to know: Rex's default `claude` rule resumes a session with
 2. **Daemon** uses one connection for events and captures. Block → session map kept from event
    envelopes; `target.resolve` on a miss. Detached blocks are included, stated and tested.
    Concurrency stays at 2 until the 20-pane case is measured.
-3. **`rexkeep snap`** on the socket: resolve, attach, format, close frame (0.9 ms observed for
+3. **`rex-restore snap`** on the socket: resolve, attach, format, close frame (0.9 ms observed for
    the cycle against one 40–100 ms spawn today).
 4. **Tail-only capture:** keep the first call at 983,040 bytes; on overflow one `blob_read` of
    the tail; drop a leading partial line only if a line break is near; retry once if the blob
    is gone.
 5. **Fallback:** CLI transport whenever the endpoint is not a local unix socket or the welcome
-   is not revision 31; `REXKEEP_TRANSPORT=cli` forces it. Replay gate uses
+   is not revision 31; `REXRESTORE_TRANSPORT=cli` forces it. Replay gate uses
    `welcome.api_server_revision`.
 
 Accept: no `rex` child processes under the daemon; e2e suite passes on both transports; the M3
@@ -207,7 +209,7 @@ Gate: rexweb installed and able to open a pane on this Rex. Until then build not
 
 Design, if the gate opens: a dedicated path, not a policy class. The daemon reads RexWeb's
 local `/list` (token-protected loopback) only while a candidate pane exists and stores the URL
-per block. On restore the hook runs `rexkeep browser-exec`, which supervises the pane script as
+per block. On restore the hook runs `rex-restore browser-exec`, which supervises the pane script as
 a child (URL as one argv element, http/https only, stored and passed unchanged) and falls back
 to a shell if the script exits. Browser panes are not captured as scrollback. `Settle` and
 `Pending` need to know the `browser` file; both gaps were reproduced.
@@ -224,7 +226,7 @@ Written down because the research broke the first one.
 - Test shells never touch the real history: `zsh -f` or `unset HISTFILE` as the first rc line
   (`/etc/zshrc` sets `HISTFILE` even with a custom `ZDOTDIR`); bash with `--norc --noprofile`.
 - A throwaway server's environment is built from an allowlist and always includes
-  `REXKEEP_SERVER` and `REX_SERVER` for its own socket. Panes of a non-app server otherwise
+  `REXRESTORE_SERVER` and `REX_SERVER` for its own socket. Panes of a non-app server otherwise
   reach the live server with a bare `rex`.
 - The harness refuses a socket path outside its work directory and signals only the pid it
   started. Server and client share the same `HOME`.
