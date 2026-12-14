@@ -101,7 +101,35 @@ The bash hook was rechecked for saving only (directory and scrollback at the pro
 Manager module was evaluated in a throwaway configuration (hook first in the generated `.zshrc`,
 launchd agent, policy file) but never activated.
 
-Not yet verified: bash replay after the rewrite; activating the Home Manager module;
+Phase 5 (bash), 2026-12-14. Checked in a pseudo-terminal with `/bin/bash` 3.2.57 and bash
+5.3.9 (`e2e/testdata/prompt.bash.zsh`, 12 and 36 cases), and in a pane of a throwaway Rex
+server with both (`TestBash`). What was found on the way:
+
+- A function bound with `bind -x` to the terminal's status reply (`ESC [ 0 n`) runs once the
+  line editor reads, behind any type-ahead, and can set the line. It cannot run it: the reply
+  is bound to a macro of two sequences, and the function rebinds the second, to `accept-line`
+  or to the keys that stopped the wait. A binding changed inside the function applies to the
+  rest of the macro (bash 5.3).
+- `read -n 1` turns `ISIG` on again itself, so `stty -isig` does not keep Ctrl-C from ending
+  the function; a temporary `INT` trap does.
+- `trap -p DEBUG` prints nothing inside a function. The question is asked from an entry of
+  `PROMPT_COMMAND`.
+- BSD `chmod 600 -- FILE` fails ("--: No such file"): with the stock tools first on `PATH`,
+  the v0.1 bash hook never saved the pane's directory. Found by running with
+  `PATH=/usr/bin:/bin`.
+- Rex starts the account's login shell in a pane whatever `SHELL` says, through `login`, with
+  the real home directory; and a pane created with a command comes back with the login shell.
+  The bash pane of the crash test is therefore a zsh whose startup file is `exec bash …`.
+  A pane started with `--shell=none -- bash` ignores the hangup: bash and its child outlive
+  the server.
+- At a server death, bash in a pane is not ended by the hangup: its command is, and the
+  prompt hook runs once more without a terminal, as in zsh. That is where the time is noted.
+- zpty starts with echo off, and bash's line editor then draws nothing: `stty sane` first.
+
+Not verified for bash: versions 4.0 to 5.2 (none here); the real bash-preexec (a stand-in with
+the same contract was used); starship or another tool with its own `DEBUG` trap.
+
+Not yet verified: activating the Home Manager module;
 the order of rc output and Rex's resume job in a pane where Rex resumes an
 agent; the 20-pane case; anything on the live server; Linux.
 

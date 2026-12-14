@@ -37,6 +37,9 @@ type Result struct {
 	Replayed bool   // this call claimed the saved state for the current run
 	Printed  bool   // scrollback was printed
 	Cwd      string // directory to change to, or empty
+	// CwdLost is the saved directory when it is no longer there to change
+	// to, and empty otherwise.
+	CwdLost string
 	// Running is the command to offer again: the one that was running when
 	// the server stopped, or one offered at an earlier start that the user
 	// has neither run nor replaced since.
@@ -207,6 +210,8 @@ func Run(blockDir string, srv Server, out io.Writer) (Result, error) {
 	if dir := readLine(filepath.Join(restored, "cwd")); dir != "" {
 		if st, err := os.Stat(dir); err == nil && st.IsDir() {
 			res.Cwd = dir
+		} else {
+			res.CwdLost = dir
 		}
 	}
 	if res.Running, res.Expanded = readCommand(filepath.Join(restored, "running")); res.Running != "" {

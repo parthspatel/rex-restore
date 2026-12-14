@@ -22,8 +22,27 @@ import (
 var shellNames = map[string]bool{
 	"sh": true, "bash": true, "zsh": true, "fish": true, "dash": true, "ksh": true,
 	"nu": true, "ash": true, "mksh": true, "oksh": true, "pdksh": true, "yash": true,
-	"tcsh": true, "csh": true, "login": true,
+	"tcsh": true, "csh": true, "login": true, "elvish": true, "xonsh": true,
+	"pwsh": true, "powershell": true, "rc": true, "es": true, "ion": true, "osh": true,
+	"ysh": true, "oil": true, "murex": true, "nushell": true, "ksh93": true,
 }
+
+var versionSuffix = regexp.MustCompile(`-?[0-9][0-9.]*$`)
+
+// isShell reports whether name is a shell: one of the known names, also
+// with a version on it (zsh-5.9, bash5), or the user's login shell.
+func isShell(name string) bool {
+	if shellNames[name] || shellNames[versionSuffix.ReplaceAllString(name, "")] {
+		return true
+	}
+	return name != "" && name == filepath.Base(os.Getenv("SHELL"))
+}
+
+// ttyForm is a terminal as ps names it: ttys003 on macOS, pts/3 on Linux.
+var ttyForm = regexp.MustCompile(`^(tty[0-9A-Za-z]+|pts/[0-9]+)$`)
+
+// commLimit is where Linux cuts the names ps reports.
+const commLimit = 15
 
 var sessionIDForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$`)
 
@@ -61,7 +80,7 @@ func lookupPS(pid int) (proc, error) {
 // owner finds the nearest ancestor of this process that is the program
 // called name: the process a resume record belongs to.
 func owner(name string) (proc, error) {
-	if shellNames[name] {
+	if isShell(name) {
 		return proc{}, fmt.Errorf("%s is a shell; a shell cannot own a resume record", name)
 	}
 	pid := os.Getppid()
@@ -70,7 +89,7 @@ func owner(name string) (proc, error) {
 		if err != nil {
 			return proc{}, err
 		}
-		if p.name == name {
+		if p.name == name || len(p.name) == commLimit && strings.HasPrefix(name, p.name) {
 			return p, nil
 		}
 		pid = p.ppid
@@ -154,6 +173,12 @@ func runReport(args []string) error {
 	if err != nil {
 		return fmt.Errorf("report: %w", err)
 	}
+	if agent != "" && !interactive(own.pid) {
+		// The hooks file is global: it also fires for "codex exec" in a
+		// script and for the servers an editor starts. Reporting those
+		// would make Rex open a conversation in their place.
+		return nil
+	}
 	if cwd == "" && !clear {
 		cwd, _ = os.Getwd()
 	}
@@ -164,16 +189,71 @@ func runReport(args []string) error {
 		seq, err = osc7577.Report(own.pid, time.Now(), argv, cwd, token)
 	}
 	if err != nil {
+		if !clear {
+			// What cannot be reported must not leave the command reported
+			// before it to be resumed in its place.
+			if seq, cerr := osc7577.Clear(own.pid, time.Now(), token); cerr == nil {
+				_ = writeTTY(own, seq)
+			}
+		}
 		return fmt.Errorf("report: %w", err)
 	}
 	return writeTTY(own, seq)
+}
+
+// background are the ways to start an agent that are not a conversation in
+// the pane.
+var background = map[string]bool{
+	"exec": true, "e": true, "mcp": true, "mcp-server": true, "app-server": true,
+	"login": true, "logout": true, "completion": true, "proto": true, "review": true,
+	"apply": true, "cloud": true, "sandbox": true, "debug": true,
+}
+
+// foreground reads what interactive needs about a process: its process
+// group, the group in the foreground of its terminal, and its arguments. It
+// is a variable so tests can answer for a process that is not there.
+var foreground = foregroundPS
+
+func foregroundPS(pid int) (pgid, tpgid int, args []string, err error) {
+	out, err := exec.Command("ps", "-o", "pgid=,tpgid=,args=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	f := strings.Fields(string(out))
+	if len(f) < 3 {
+		return 0, 0, nil, fmt.Errorf("unexpected ps output for pid %d", pid)
+	}
+	if pgid, err = strconv.Atoi(f[0]); err != nil {
+		return 0, 0, nil, err
+	}
+	if tpgid, err = strconv.Atoi(f[1]); err != nil {
+		return 0, 0, nil, err
+	}
+	return pgid, tpgid, f[2:], nil
+}
+
+// interactive reports whether the agent process is the program the user is
+// talking to in its terminal. When that cannot be found out, it is not.
+func interactive(pid int) bool {
+	pgid, tpgid, args, err := foreground(pid)
+	if err != nil || pgid != tpgid {
+		return false
+	}
+	// Any word, not the first one that is no option: an option's value
+	// may stand before the subcommand.
+	for _, a := range args[1:] {
+		if background[a] {
+			return false
+		}
+	}
+	return true
 }
 
 // writeTTY sends seq to the terminal the owner runs in. A hook may have no
 // controlling terminal of its own, so the owner's device is tried first.
 func writeTTY(own proc, seq string) error {
 	var paths []string
-	if own.tty != "" && !strings.ContainsAny(own.tty, "/.") {
+	if ttyForm.MatchString(own.tty) {
 		paths = append(paths, "/dev/"+own.tty)
 	}
 	paths = append(paths, "/dev/tty")

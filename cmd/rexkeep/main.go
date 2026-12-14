@@ -109,13 +109,20 @@ func snap(args []string) error {
 	// --env: also save the environment variables this process inherited from
 	// the pane's shell. --env-base: take their baseline first; the hook asks
 	// for this at the shell's first prompt.
-	env, base := false, false
+	env, base, seq := false, false, ""
 	for len(args) > 0 && strings.HasPrefix(args[0], "--") {
 		switch args[0] {
 		case "--env":
 			env = true
 		case "--env-base":
 			env, base = true, true
+		case "--seq":
+			// "<shell pid>:<prompt number>": prompts start their saves in
+			// the background, and an older one must not write last.
+			if len(args) < 2 {
+				return errors.New("snap: --seq needs a value")
+			}
+			seq, args = args[1], args[1:]
 		default:
 			return fmt.Errorf("snap: unknown option %s", args[0])
 		}
@@ -139,7 +146,7 @@ func snap(args []string) error {
 		// saving with the built-in names alone would erase the others.
 		if dir, err := state.BlockDir(root, block); err == nil {
 			if user, known, _ := envsave.LoadUser(); known {
-				if err := envsave.Save(dir, os.Environ(), user, base); err != nil {
+				if err := envsave.Save(dir, os.Environ(), user, base, seq); err != nil {
 					fmt.Fprintln(os.Stderr, "rexkeep: saving the environment:", err)
 				}
 			}
@@ -157,11 +164,25 @@ func snap(args []string) error {
 // direnvNames prints the variables direnv has set in the calling shell and
 // that still have direnv's value, one per line. The hook asks before it sets
 // a saved variable again at the first prompt.
+//
+// Each line is NAME=VALUE, the value the variable had before direnv set
+// its own, or NAME alone for a variable that was not set before. That is
+// what a restore has put there, if it went right: then direnv's value
+// showing over it is the pane as it was.
 func direnvNames() error {
-	_, set := envsave.Direnv(os.Getenv("DIRENV_DIFF"))
+	prev, set := envsave.Direnv(os.Getenv("DIRENV_DIFF"))
 	for name, value := range set {
-		if envsave.ValidName(name) && os.Getenv(name) == value {
+		if !envsave.ValidName(name) || os.Getenv(name) != value {
+			continue
+		}
+		before, had := prev[name]
+		switch {
+		case !had || before == "":
 			fmt.Println(name)
+		case strings.ContainsAny(before, "\n\r"):
+			fmt.Println(name + "=\x01") // equal to nothing that is ever saved
+		default:
+			fmt.Println(name + "=" + before)
 		}
 	}
 	return nil
@@ -299,6 +320,11 @@ func decide(cmdline, expanded string) (action, command, expect string) {
 		if fb := policy.Fallback(cmdline, expanded); fb != "" {
 			return "prefill", fb, ""
 		}
+		// A line with more to it than the agent: Rex does not resume
+		// that, and there is no shorter way back than the line itself.
+		if !policy.AgentAlone(cmdline) {
+			return "prefill", cmdline, ""
+		}
 	}
 	return "none", "", ""
 }
@@ -385,6 +411,11 @@ func runReplay(args []string) error {
 	}
 	if res.Cwd != "" && !strings.ContainsAny(res.Cwd, "\t\n") {
 		fmt.Printf("cd\t%s\n", res.Cwd)
+	} else if res.Cwd != "" {
+		res.Cwd, res.CwdLost = "", "(a name with a line break or a tab)"
+	}
+	if res.CwdLost != "" {
+		fmt.Fprintf(tty, "\x1b[2mrexkeep: not restored: the directory %s is not there\x1b[0m\r\n", res.CwdLost)
 	}
 	if !res.Replayed {
 		return nil
@@ -414,6 +445,9 @@ func runReplay(args []string) error {
 	if s, err := strconv.Atoi(os.Getenv("REXKEEP_MIN_UPTIME")); err == nil && s >= 0 {
 		guard.MinUptime = time.Duration(s) * time.Second
 	}
+	if n, err := strconv.Atoi(os.Getenv("REXKEEP_MAX_STARTS")); err == nil && n > 0 {
+		guard.MaxStarts = n
+	}
 	starts := replay.NoteStart(root, srv, guard.Window)
 	action, cmd, expect, remember := "none", "", "", true
 	if res.Running != "" && !strings.ContainsAny(res.Running, "\t\n\r") {
@@ -426,18 +460,27 @@ func runReplay(args []string) error {
 	if action == "prefill" && cmd != res.Running {
 		fmt.Println("note\tRex did not resume this program; Enter continues its last conversation")
 	}
-	if action == "auto" && len(back.Dropped) > 0 {
+	lost := back.Dropped
+	if res.CwdLost != "" {
+		lost = append([]string{"its directory " + res.CwdLost + " is not there"}, lost...)
+	}
+	if (action == "auto" || action == "attach") && len(lost) > 0 {
 		// The command would run in other surroundings than it was started
-		// in, possibly against another cluster or account.
+		// in: another directory, possibly another cluster or account.
 		// Remembered: at the next restart nothing says any more that
-		// the variable is missing, and the command must still not run.
+		// something is missing, and the command must still not run.
 		action, cmd, expect = "prefill", res.Running, ""
-		fmt.Printf("note\tnot started automatically: %s\n", back.Dropped[0])
+		fmt.Printf("note\tnot started automatically: %s\n", lost[0])
 		if err := replay.Hold(dir, res.Running); err != nil {
 			// What cannot be held is not kept for the next restart.
 			fmt.Fprintln(os.Stderr, "rexkeep:", err)
 			remember = false
 		}
+	}
+	if (action == "auto" || action == "attach") && os.Getenv("REXKEEP_PREFILL_ONLY") == "1" {
+		// The shell cannot show a command before it runs (bash 3.2), so it
+		// only ever offers one. Nothing is noted as started.
+		action, expect = "prefill", ""
 	}
 	if action == "auto" || action == "attach" {
 		if ok, why := guard.Allow(dir, res, srv, starts); !ok {
@@ -530,7 +573,21 @@ func runInstall(verb string, args []string) error {
 	// --codex-hook is a step of its own: it adds (or, with uninstall,
 	// removes) the Codex hook and does nothing else.
 	if len(args) == 1 && args[0] == "--codex-hook" {
-		return install.CodexHook(home, bin, verb == "uninstall", os.Stdout)
+		// The hook is written into a file that outlives this build. Where
+		// a name on PATH leads here (a Nix profile, /usr/local/bin), write
+		// that: the place this binary really is in changes with every
+		// upgrade.
+		hookBin := bin
+		if p, err := exec.LookPath("rexkeep"); err == nil && filepath.IsAbs(p) {
+			if r, err := filepath.EvalSymlinks(p); err == nil && r == bin {
+				hookBin = p
+			}
+		}
+		if verb == "install" && strings.HasPrefix(hookBin, "/nix/store/") {
+			fmt.Println("note: this rexkeep is not on PATH; the hook will name its place in the Nix store,")
+			fmt.Println("      which changes with every upgrade. Run this again after one.")
+		}
+		return install.CodexHook(home, hookBin, verb == "uninstall", os.Stdout)
 	}
 	for _, a := range args {
 		switch a {
@@ -580,6 +637,16 @@ func doctor() error {
 		return nil
 	}
 	ok(true, "rex binary", cli.Bin)
+
+	if home, err := os.UserHomeDir(); err == nil {
+		if bin, found := install.CodexHookBinary(home); found {
+			if st, err := os.Stat(bin); err != nil || st.IsDir() {
+				ok(false, "codex hook", bin+" is not there (moved by an upgrade?); run \"rexkeep install --codex-hook\" again")
+			} else {
+				ok(true, "codex hook", bin)
+			}
+		}
+	}
 
 	// Rex's agent hooks run "rex" through /bin/sh with the agent's PATH. The
 	// test here uses this process's PATH, which is the pane's.

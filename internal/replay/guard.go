@@ -62,7 +62,8 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 	if data, err := os.ReadFile(ledgerPath(blockDir)); err == nil {
 		_ = json.Unmarshal(data, &led)
 	}
-	if led.Cmd != res.Running {
+	known := led.Cmd == res.Running
+	if !known {
 		led = ledger{Cmd: res.Running}
 	}
 	why := ""
@@ -105,6 +106,12 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 	case led.Held:
 		// Held earlier, and not run since: nothing new is known about it.
 		why = "not started automatically at the last restart, and not run since"
+	case !known:
+		// Offered at an earlier start, when no rule let it run by itself
+		// (a rules file that could not be read, a rule added since), and
+		// not run since. Nothing ever showed how long it lives.
+		led.Held = true
+		why = "only offered at the last restart, and not run since; not started automatically"
 	}
 	if why == "" && starts >= g.MaxStarts {
 		if starts >= unknownStarts {

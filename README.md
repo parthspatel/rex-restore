@@ -127,6 +127,33 @@ into: for a function `kl`, add a rule `auto kl`.
 `rexkeep policy -- <command>` prints what a command would get;
 `rexkeep policy --expanded '<expanded>' -- <command>` does so for an aliased line.
 
+A rule may name a wrapper: `prefill sudo kubefwd` holds `sudo kubefwd …` back while plain
+`kubefwd` still runs by itself, and `none sudo` never offers any `sudo` line again. Text after
+a `#` word on a rule's line is a comment.
+
+A command also does not run by itself when the pane is not as it was: its directory is gone,
+or one of its variables could not be put back (see below). It is put at the prompt with the
+reason, at this restart and the next.
+
+### bash
+
+bash 4.0 and later behaves like zsh: the command is put at the prompt or, for `auto`, run
+after the wait, and any key during the wait stops it. Three things differ.
+
+- **bash 3.2**, the `/bin/bash` of macOS, cannot put text at the prompt. The command is added
+  to the history and named in a line above the prompt; the Up arrow brings it back. Nothing
+  runs by itself.
+- **Recording the running command** uses [bash-preexec](https://github.com/rcaloras/bash-preexec)
+  when it is loaded, and a `DEBUG` trap otherwise. If something else has set a `DEBUG` trap
+  (some prompt tools do, when bash-preexec is not there), rexkeep leaves it alone and no
+  command is recorded: load bash-preexec to get both.
+- **Aliases** are followed for the first word of a line only (and the word after an alias that
+  ends in a blank), which is where bash expands them in a plain command. A line kept out of
+  the history (a leading space with `HISTCONTROL=ignorespace`, `HISTIGNORE`) is not recorded.
+
+Putting the command at the prompt asks the terminal for its status once, at the first prompt
+(`ESC [ 5 n`); the answer is what tells bash's line editor to insert the text.
+
 ## Environment variables
 
 A pane often differs from its neighbours only by a variable: `AWS_PROFILE=prod`, a
@@ -152,6 +179,9 @@ the prompt or runs it:
   had overridden a variable direnv sets, the override is not put back: the pane's command is
   then put at the prompt with the reason, not run.
 - **A value is set, never run.** `$(…)` and backticks in a value stay text.
+- **A value that is not saved** (a proxy address with a password in it, a value with a line
+  break) cannot come back either. If the pane had given a variable such a value, the pane
+  says so after the restart, and its command is not run by itself.
 - **If a variable cannot come back** (a `KUBECONFIG` whose files are gone, a name the shell
   has made read-only), the pane says so in a dim line under the restored output, and its
   command is put at the prompt and is not run by itself, at this restart or the next: it
@@ -193,8 +223,11 @@ lists the pane's resume records with Rex's verdict on each.
 **Codex.** `rexkeep install --codex-hook` adds one `SessionStart` hook to
 `~/.codex/hooks.json`: `rexkeep report --agent codex`. At the start of a session it tells Rex
 that `codex resume <session id>` brings the session back, which Rex's own Codex rule trusts.
-Nothing else in the file is changed, the file as it was is kept as
-`hooks.json.rexkeep-backup`, and `rexkeep uninstall --codex-hook` takes the hook out. If the
+Nothing else in the file is changed, the file as it was before the first change is kept as
+`hooks.json.rexkeep-backup`, and `rexkeep uninstall --codex-hook` takes the hook out. The hook
+names rexkeep by the path it has on `PATH`, so an upgrade does not break it; `rexkeep doctor`
+says so if the program it names is gone. It reports only a Codex that is a conversation in the
+foreground of its pane, not `codex exec` in a script or a server an editor starts. If the
 file is a symbolic link (managed by Home Manager, say), it is left alone and the entry to add
 is printed. This has been tested with a stand-in for Codex on a throwaway server, not with
 Codex itself; see `docs/spikes.md` for how to check it with the real program.
@@ -231,7 +264,9 @@ Environment: `REXKEEP_DISABLE=1` turns everything off, as does a file named `dis
 state directory. `REXKEEP_STATE_DIR`, `REXKEEP_REX`, `REXKEEP_SERVER` and `REXKEEP_POLICY`
 override paths. `REXKEEP_LOG=debug` makes the daemon log each capture. `REXKEEP_AUTO_DELAY` and
 `REXKEEP_MIN_UPTIME` (seconds, default 2 and 60) set the wait before a command runs by itself
-and how long the server must outlive a command's start for it to do so.
+and how long the server must outlive a command's start for it to do so. `REXKEEP_MAX_STARTS`
+(default 3) is how many server starts within five minutes stop every command from running by
+itself.
 
 State is kept in `~/Library/Application Support/rexkeep` on macOS and
 `$XDG_STATE_HOME/rexkeep` elsewhere, one directory per pane, readable only by you.
@@ -277,8 +312,11 @@ Rex is not installed.
   tmux or zellij inside a pane for a program that must survive.
 - **Colours are as they were.** Output keeps its original colours after a theme change.
 - **Many busy panes save more slowly.** Two captures run at a time, each about 0.1 s.
-- **bash** gets replay and saving but no command at the prompt. **fish and nushell** have no
+- **bash 3.2** gets the command in its history, not at the prompt. **fish and nushell** have no
   hook: their panes are saved every 15 seconds and nothing is replayed.
+- **A pane started with a command** (`rex new x -- bash`) comes back, after a restart, with
+  your login shell: that is how Rex 1.0.1 restores it. rexkeep restores into whichever shell
+  starts there, if it has the hook.
 - **Keys typed while the shell starts win.** If anything is already typed when the first prompt
   appears, the command is shown as a message under the prompt and is neither inserted nor run.
 - **A Rex server started from inside tmux** hands `TMUX` to its panes, and the hook then stays

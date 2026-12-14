@@ -162,10 +162,10 @@ func TestPick(t *testing.T) {
 func TestDirenvDirectories(t *testing.T) {
 	// The pane exported dev, then entered a directory whose .envrc sets proj.
 	dir := t.TempDir()
-	Save(dir, []string{"AWS_PROFILE=default"}, nil, true)
-	Save(dir, []string{"AWS_PROFILE=dev"}, nil, false)
+	Save(dir, []string{"AWS_PROFILE=default"}, nil, true, "")
+	Save(dir, []string{"AWS_PROFILE=dev"}, nil, false, "")
 	in := []string{"AWS_PROFILE=proj", "DIRENV_DIFF=" + direnvDiff(t, map[string]string{"AWS_PROFILE": "dev"}, map[string]string{"AWS_PROFILE": "proj"})}
-	Save(dir, in, nil, false)
+	Save(dir, in, nil, false, "")
 	if got := env(t, dir, "live", "env"); got["AWS_PROFILE"] != "dev" {
 		t.Errorf("entering a direnv directory erased the pane's own value: %v", got)
 	}
@@ -174,11 +174,11 @@ func TestDirenvDirectories(t *testing.T) {
 	// under direnv's value, so the startup value is not taken for a change.
 	dir = t.TempDir()
 	start := []string{"AWS_PROFILE=proj", "DIRENV_DIFF=" + direnvDiff(t, map[string]string{"AWS_PROFILE": "default"}, map[string]string{"AWS_PROFILE": "proj"})}
-	Save(dir, start, nil, true)
+	Save(dir, start, nil, true, "")
 	if got := env(t, dir, "live", "env_base"); got["AWS_PROFILE"] != "default" {
 		t.Fatalf("baseline taken in a direnv directory = %v", got)
 	}
-	Save(dir, []string{"AWS_PROFILE=default"}, nil, false) // cd out
+	Save(dir, []string{"AWS_PROFILE=default"}, nil, false, "") // cd out
 	if got := env(t, dir, "live", "env"); got != nil {
 		t.Errorf("the startup value was saved as the pane's own: %v", got)
 	}
@@ -187,8 +187,8 @@ func TestDirenvDirectories(t *testing.T) {
 // A variable a startup file sets and the pane unset stays unset.
 func TestUnsetIsSaved(t *testing.T) {
 	dir := t.TempDir()
-	Save(dir, []string{"AWS_PROFILE=prod", "KUBECONFIG=/k"}, nil, true)
-	Save(dir, []string{"KUBECONFIG=/k"}, nil, false)
+	Save(dir, []string{"AWS_PROFILE=prod", "KUBECONFIG=/k"}, nil, true, "")
+	Save(dir, []string{"KUBECONFIG=/k"}, nil, false, "")
 	got := env(t, dir, "live", "env")
 	if v, ok := got["AWS_PROFILE"]; !ok || v != "" || len(got) != 1 {
 		t.Fatalf("live/env = %v", got)
@@ -199,16 +199,94 @@ func TestUnsetIsSaved(t *testing.T) {
 		t.Fatalf("Restore = %+v, %v", back, err)
 	}
 	// The new shell: the startup file set it again, the hook unset it.
-	Save(dir, []string{"KUBECONFIG=/k"}, nil, true)
+	Save(dir, []string{"KUBECONFIG=/k"}, nil, true, "")
 	if got := env(t, dir, "live", "env"); got == nil {
 		t.Error("after one restart the unset is no longer saved")
 	}
 	// A value that cannot be saved is not mistaken for an unset.
 	dir = t.TempDir()
-	Save(dir, []string{"AWS_PROFILE=prod"}, nil, true)
-	Save(dir, []string{"AWS_PROFILE=two\nlines"}, nil, false)
-	if got := env(t, dir, "live", "env"); got != nil {
+	Save(dir, []string{"AWS_PROFILE=prod"}, nil, true, "")
+	Save(dir, []string{"AWS_PROFILE=two\nlines"}, nil, false, "")
+	if got := env(t, dir, "live", "env"); len(got) != 0 {
 		t.Errorf("an unsaveable value was saved as unset: %v", got)
+	}
+}
+
+// From a review: a value the pane set and that is not saved cannot be put
+// back, and the restart has to know.
+func TestAValueThatIsNotSavedIsReportedLost(t *testing.T) {
+	user := []string{"HTTPS_PROXY"}
+	dir := t.TempDir()
+	Save(dir, []string{"HTTPS_PROXY=http://corp:3128"}, user, true, "")
+	Save(dir, []string{"HTTPS_PROXY=http://me:pw@other:3128"}, user, false, "")
+	data, _ := os.ReadFile(filepath.Join(dir, "live", "env"))
+	if string(data) != "HTTPS_PROXY\n" {
+		t.Fatalf("live/env = %q", data)
+	}
+	os.Rename(filepath.Join(dir, "live"), filepath.Join(dir, "restored"))
+	back, err := Restore(dir, user, true, false)
+	if err != nil || len(back.Vars)+len(back.Unset) != 0 || len(back.Dropped) != 1 || !strings.Contains(back.Dropped[0], "HTTPS_PROXY") {
+		t.Fatalf("Restore = %+v, %v", back, err)
+	}
+	// Set back to something that can be saved: nothing is lost any more.
+	dir = t.TempDir()
+	Save(dir, []string{"HTTPS_PROXY=http://corp:3128"}, user, true, "")
+	Save(dir, []string{"HTTPS_PROXY=http://me:pw@other:3128"}, user, false, "")
+	Save(dir, []string{"HTTPS_PROXY=http://corp:3128"}, user, false, "")
+	if _, err := os.Stat(filepath.Join(dir, "live", "env")); err == nil {
+		t.Error("live/env is still there")
+	}
+	// A value the startup files give it, and that is not saved, is nothing
+	// the pane did.
+	dir = t.TempDir()
+	Save(dir, []string{"HTTPS_PROXY=http://me:pw@corp:3128"}, user, true, "")
+	Save(dir, []string{"HTTPS_PROXY=http://me:pw@corp:3128"}, user, false, "")
+	if _, err := os.Stat(filepath.Join(dir, "live", "env")); err == nil {
+		t.Error("a startup value was reported as lost")
+	}
+	base, _ := os.ReadFile(filepath.Join(dir, "live", "env_base"))
+	if strings.Contains(string(base), "pw") {
+		t.Errorf("the baseline holds the value: %q", base)
+	}
+}
+
+// From a review: the saves of two quick prompts finish in either order.
+func TestAnOlderPromptDoesNotWriteLast(t *testing.T) {
+	dir := t.TempDir()
+	Save(dir, []string{"KUBECONFIG=/base"}, nil, true, "77:1")
+	Save(dir, []string{"KUBECONFIG=/b"}, nil, false, "77:3")
+	Save(dir, []string{"KUBECONFIG=/a"}, nil, false, "77:2") // the earlier prompt, arriving late
+	if got := env(t, dir, "live", "env")["KUBECONFIG"]; got != "/b" {
+		t.Errorf("KUBECONFIG = %q, want the later prompt's /b", got)
+	}
+	// Another shell in the pane (exec zsh) starts counting again.
+	Save(dir, []string{"KUBECONFIG=/c"}, nil, false, "78:1")
+	if got := env(t, dir, "live", "env")["KUBECONFIG"]; got != "/c" {
+		t.Errorf("KUBECONFIG = %q, want /c", got)
+	}
+}
+
+func TestValuesWithSomethingBeforeTheHost(t *testing.T) {
+	for v, want := range map[string]bool{
+		"http://corp:3128":               true,
+		"https://host/path@x":            true,
+		"redis://:s3cret@cache:6379/0":   false,
+		"https://ghp_xxx@github.com/o/r": false,
+		"http://me:pw@other:3128":        false,
+	} {
+		if got := ValidValue(v); got != want {
+			t.Errorf("ValidValue(%q) = %v", v, got)
+		}
+	}
+	for _, n := range []string{"MYSQL_PWD", "AZURE_STORAGE_CONNECTION_STRING", "MY_JWT", "API_BEARER", "STRIPE_SK", "DB_CONN"} {
+		if !Never(n) {
+			t.Errorf("%s may be saved", n)
+		}
+	}
+	for _, n := range []string{"AWS_PROFILE", "KUBECONFIG", "HELM_NAMESPACE"} {
+		if Never(n) {
+			t.Errorf("%s is refused", n)
+		}
 	}
 }
 
@@ -239,14 +317,14 @@ func env(t *testing.T, dir, gen, name string) map[string]string {
 func TestBaselineAndRestore(t *testing.T) {
 	dir := t.TempDir()
 	// First prompt of a new pane: .zshrc has set a profile.
-	if err := Save(dir, []string{"AWS_PROFILE=default", "KUBECONFIG=/k/base"}, nil, true); err != nil {
+	if err := Save(dir, []string{"AWS_PROFILE=default", "KUBECONFIG=/k/base"}, nil, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := env(t, dir, "live", "env"); got != nil {
 		t.Fatalf("values from the startup files were saved: %v", got)
 	}
 	// The user picks another profile.
-	Save(dir, []string{"AWS_PROFILE=prod", "KUBECONFIG=/k/base"}, nil, false)
+	Save(dir, []string{"AWS_PROFILE=prod", "KUBECONFIG=/k/base"}, nil, false, "")
 	if got := env(t, dir, "live", "env"); len(got) != 1 || got["AWS_PROFILE"] != "prod" {
 		t.Fatalf("live/env = %v", got)
 	}
@@ -266,7 +344,7 @@ func TestBaselineAndRestore(t *testing.T) {
 	}
 	// The hook set it before the first prompt, where the baseline is taken.
 	// It must still count as the pane's own.
-	Save(dir, []string{"AWS_PROFILE=prod", "KUBECONFIG=/k/base"}, nil, true)
+	Save(dir, []string{"AWS_PROFILE=prod", "KUBECONFIG=/k/base"}, nil, true, "")
 	if got := env(t, dir, "live", "env"); got["AWS_PROFILE"] != "prod" {
 		t.Fatalf("after one restart the value is no longer saved: %v", got)
 	}
@@ -282,9 +360,9 @@ func TestBaselineAndRestore(t *testing.T) {
 	if back, _ := Restore(dir, nil, true, false); len(back.Vars) != 1 {
 		t.Fatalf("second restart: %+v", back)
 	}
-	Save(dir, []string{"AWS_PROFILE=prod", "KUBECONFIG=/k/base"}, nil, true)
+	Save(dir, []string{"AWS_PROFILE=prod", "KUBECONFIG=/k/base"}, nil, true, "")
 	// Back to the startup value: nothing of the pane's own is left.
-	Save(dir, []string{"AWS_PROFILE=default", "KUBECONFIG=/k/base"}, nil, false)
+	Save(dir, []string{"AWS_PROFILE=default", "KUBECONFIG=/k/base"}, nil, false, "")
 	if got := env(t, dir, "live", "env"); got != nil {
 		t.Errorf("a value equal to the baseline is still saved: %v", got)
 	}
@@ -297,13 +375,13 @@ func TestBaselineAndRestore(t *testing.T) {
 // A variable the pane set that no startup file sets has no baseline value.
 func TestRestoredVariableWithoutABaselineValue(t *testing.T) {
 	dir := t.TempDir()
-	Save(dir, nil, nil, true)
-	Save(dir, []string{"HELM_NAMESPACE=dev"}, nil, false)
+	Save(dir, nil, nil, true, "")
+	Save(dir, []string{"HELM_NAMESPACE=dev"}, nil, false, "")
 	os.Rename(filepath.Join(dir, "live"), filepath.Join(dir, "restored"))
 	if back, _ := Restore(dir, nil, true, false); len(back.Vars) != 1 {
 		t.Fatalf("Restore = %+v", back)
 	}
-	Save(dir, []string{"HELM_NAMESPACE=dev"}, nil, true)
+	Save(dir, []string{"HELM_NAMESPACE=dev"}, nil, true, "")
 	if got := env(t, dir, "live", "env"); got["HELM_NAMESPACE"] != "dev" {
 		t.Errorf("live/env = %v", got)
 	}
@@ -311,7 +389,7 @@ func TestRestoredVariableWithoutABaselineValue(t *testing.T) {
 
 func TestSaveWithoutABaselineWritesNothing(t *testing.T) {
 	dir := t.TempDir()
-	if err := Save(dir, []string{"AWS_PROFILE=prod"}, nil, false); err != nil {
+	if err := Save(dir, []string{"AWS_PROFILE=prod"}, nil, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := env(t, dir, "live", "env"); got != nil {

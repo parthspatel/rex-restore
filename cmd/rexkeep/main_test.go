@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -105,6 +106,11 @@ func TestDecideOffersAnAgentsOwnWayBack(t *testing.T) {
 		{"opencode .", "", "prefill", "opencode --continue"},
 		{"gemini", "", "none", ""}, // no known way to continue
 		{"nvim notes.md", "", "none", ""},
+		// More than the agent: Rex does not resume these, and the line is
+		// the only way back.
+		{"cd app && claude", "", "prefill", "cd app && claude"},
+		{"git diff | claude -p review", "", "prefill", "git diff | claude -p review"},
+		{"codex exec fix", "", "prefill", "codex exec fix"},
 	}
 	for _, c := range cases {
 		action, cmd, expect := decide(c.typed, c.expanded)
@@ -136,7 +142,7 @@ func TestOwnerIsTheNearestProgramOfThatName(t *testing.T) {
 	if _, err := owner("claude"); err == nil {
 		t.Error("found an owner that is not there")
 	}
-	for _, sh := range []string{"zsh", "sh", "bash"} {
+	for _, sh := range []string{"zsh", "sh", "bash", "zsh-5.9", "bash5", "elvish", "xonsh", "pwsh"} {
 		if _, err := owner(sh); err == nil {
 			t.Errorf("a shell (%s) was accepted as the owner of a record", sh)
 		}
@@ -168,5 +174,47 @@ func TestReportRefusesBadInput(t *testing.T) {
 		if err := runReport(args); err == nil {
 			t.Errorf("runReport(%v) succeeded", args)
 		}
+	}
+}
+
+func TestTheLoginShellIsAShellWhateverItsName(t *testing.T) {
+	t.Setenv("SHELL", "/opt/bin/myshell")
+	if !isShell("myshell") || isShell("codex") || isShell("nvim") {
+		t.Error("isShell is wrong about the login shell or about a program")
+	}
+}
+
+func TestTerminalNames(t *testing.T) {
+	for name, want := range map[string]bool{"ttys003": true, "pts/3": true, "tty1": true, "": false, "../x": false, "pts/../x": false, "console.1": false} {
+		if got := ttyForm.MatchString(name); got != want {
+			t.Errorf("ttyForm(%q) = %v", name, got)
+		}
+	}
+}
+
+// From a review: the hooks file is global, so the hook also fires for Codex
+// processes that are not a conversation in the pane.
+func TestOnlyAConversationInTheForegroundIsReported(t *testing.T) {
+	t.Cleanup(func() { foreground = foregroundPS })
+	for _, c := range []struct {
+		pgid, tpgid int
+		args        string
+		want        bool
+	}{
+		{10, 10, "codex", true},
+		{10, 10, "codex --model x resume abc", true},
+		{10, 10, "node /x/codex.js", true},
+		{10, 10, "codex exec fix", false},
+		{10, 10, "codex -c x=y mcp-server", false},
+		{10, 11, "codex", false}, // in the background of its terminal
+	} {
+		foreground = func(int) (int, int, []string, error) { return c.pgid, c.tpgid, strings.Fields(c.args), nil }
+		if got := interactive(1); got != c.want {
+			t.Errorf("interactive(%+v) = %v", c, got)
+		}
+	}
+	foreground = func(int) (int, int, []string, error) { return 0, 0, nil, os.ErrNotExist }
+	if interactive(1) {
+		t.Error("a process that cannot be looked at was taken for a conversation")
 	}
 }

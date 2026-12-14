@@ -60,6 +60,8 @@ var (
 	secretWords = map[string]bool{
 		"KEY": true, "KEYS": true, "PASS": true, "PAT": true, "AUTH": true, "SESSION": true,
 		"URL": true, "URI": true, "DSN": true, "PIN": true, "OTP": true,
+		"PWD": true, "JWT": true, "BEARER": true, "SK": true, "CREDS": true,
+		"CONN": true, "CONNECTION": true, "LOGIN": true,
 	}
 )
 
@@ -143,8 +145,10 @@ func ValidValue(v string) bool {
 	return true
 }
 
-// userinfo matches scheme://user:password@ in a value.
-var userinfo = regexp.MustCompile(`://[^/@\s:]+:[^/@\s]+@`)
+// userinfo matches scheme://something@ in a value: a user with a password,
+// a password alone (redis://:pw@host) or a token in the user's place
+// (https://token@host).
+var userinfo = regexp.MustCompile(`://[^/@\s]+@`)
 
 // UserFile is the file with the user's extra names, one per line.
 func UserFile() string {
@@ -298,6 +302,9 @@ func Encode(vars map[string]string) []byte {
 // Decode reads what Encode wrote. Lines that are not "NAME=value" with a
 // valid name and value are skipped. An empty value stands for a variable the
 // pane had unset.
+//
+// A line that is a name alone stands for a variable that had a value which
+// cannot be saved; see Odd.
 func Decode(data []byte) map[string]string {
 	out := map[string]string{}
 	for _, line := range strings.Split(string(data), "\n") {
@@ -307,4 +314,31 @@ func Decode(data []byte) map[string]string {
 		}
 	}
 	return out
+}
+
+// Odd reads the names that stand alone on a line in what Save wrote:
+// variables that had a value which is not saved (too long, a control
+// character, a password in it).
+func Odd(data []byte) []string {
+	var out []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if line != "" && !strings.Contains(line, "=") && ValidName(line) {
+			out = append(out, line)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func encodeOdd(names map[string]bool) []byte {
+	list := make([]string, 0, len(names))
+	for n := range names {
+		list = append(list, n)
+	}
+	sort.Strings(list)
+	var b bytes.Buffer
+	for _, n := range list {
+		b.WriteString(n + "\n")
+	}
+	return b.Bytes()
 }

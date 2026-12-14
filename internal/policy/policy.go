@@ -104,11 +104,12 @@ func set(words ...string) map[string]bool {
 
 var wrappers = map[string]wrapper{
 	"command": {plain: set("-p")}, "builtin": {}, "noglob": {}, "nocorrect": {},
-	"exec":       {values: set("-a"), plain: set("-c", "-l")},
-	"time":       {values: set("-o", "-f"), plain: set("-p", "-l")},
-	"nohup":      {},
-	"nice":       {values: set("-n")},
-	"env":        {values: set("-u", "-C", "-S", "-P"), plain: set("-i", "-")},
+	"exec":  {values: set("-a"), plain: set("-c", "-l")},
+	"time":  {values: set("-o", "-f"), plain: set("-p", "-l")},
+	"nohup": {},
+	"nice":  {values: set("-n")},
+	// Not -S: its value is itself a command line.
+	"env":        {values: set("-u", "-C", "-P"), plain: set("-i", "-")},
 	"sudo":       {values: set("-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-r", "-t"), plain: set("-E", "-H", "-n", "-S", "-k", "-b", "-A")},
 	"doas":       {values: set("-u", "-C"), plain: set("-n")},
 	"caffeinate": {values: set("-t", "-w"), plain: set("-d", "-i", "-m", "-s", "-u")},
@@ -119,9 +120,9 @@ var wrappers = map[string]wrapper{
 // after it, skipping leading VAR=value assignments and wrappers such as
 // "command", "sudo -u root" or "time". Of a list such as
 // "cd app && npm run dev" it looks at the last command. It is not a shell
-// parser: quoting is ignored apart from a backslash or quotes on the program
-// word itself (\rm, 'rm'), which is enough to recognise a program and its
-// subcommand.
+// parser: quotes and backslashes are taken off the words (\rm, 'rm',
+// MSG="a b"), nothing is expanded, and that is enough to recognise a program
+// and its subcommand.
 func Words(cmdline string) []string {
 	w, _ := words(lastCommand(cmdline))
 	return w
@@ -131,10 +132,10 @@ func Words(cmdline string) []string {
 // had an option this package does not know: the option may take a value, in
 // which case the word taken for the program is not the program.
 func words(command string) (out []string, sure bool) {
-	fields := strings.Fields(command)
+	fields := fields(command)
 	sure = true
 	for len(fields) > 0 {
-		w := unquote(fields[0])
+		w := fields[0]
 		if isAssignment(fields[0]) {
 			fields = fields[1:]
 			continue
@@ -151,7 +152,15 @@ func words(command string) (out []string, sure bool) {
 				fields = fields[2:]
 				continue
 			case wr.values[flag] || wr.plain[flag]:
-			case len(flag) > 2 && !strings.HasPrefix(flag, "--") && wr.values[flag[:2]]: // -uroot
+			case len(flag) > 2 && !strings.HasPrefix(flag, "--") && !joined:
+				// Letters in one word: -En, -uroot, -Eu root.
+				takesNext, known := bundle(wr, flag[1:])
+				if !known {
+					sure = false
+				} else if takesNext && len(fields) > 1 {
+					fields = fields[2:]
+					continue
+				}
 			default:
 				sure = false
 			}
@@ -164,28 +173,94 @@ func words(command string) (out []string, sure bool) {
 	if len(fields) == 0 {
 		return nil, sure
 	}
-	out = append([]string{filepath.Base(unquote(fields[0]))}, fields[1:]...)
+	out = append([]string{filepath.Base(fields[0])}, fields[1:]...)
 	return out, sure
 }
 
-// unquote removes what people put on a program name to get past an alias or
-// out of habit: a leading backslash, or quotes around the whole word.
-func unquote(w string) string {
-	w = strings.TrimPrefix(w, "\\")
-	if len(w) >= 2 && (w[0] == '\'' || w[0] == '"') && w[len(w)-1] == w[0] {
-		w = w[1 : len(w)-1]
+// bundle reads short options written as one word. known is false when a
+// letter is not an option of the wrapper. takesNext reports that the last
+// letter takes a value, which is then the next word; a value-taking letter
+// further in has the rest of the word as its value.
+func bundle(wr wrapper, letters string) (takesNext, known bool) {
+	for i, c := range letters {
+		opt := "-" + string(c)
+		switch {
+		case wr.values[opt]:
+			return i == len(letters)-1, true
+		case wr.plain[opt]:
+		default:
+			return false, false
+		}
 	}
-	return w
+	return false, true
+}
+
+// fields splits a command into words the way a shell does, as far as
+// quoting goes: what stands in quotes or after a backslash belongs to the
+// word, and the quotes and backslashes themselves are taken off.
+func fields(command string) []string {
+	var out []string
+	var b strings.Builder
+	in, escaped := false, false
+	quote := rune(0)
+	for _, c := range command {
+		switch {
+		case escaped:
+			b.WriteRune(c)
+			escaped = false
+		case c == '\\' && quote != '\'':
+			escaped, in = true, true
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			} else {
+				b.WriteRune(c)
+			}
+		case c == '\'' || c == '"':
+			quote, in = c, true
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+			if in {
+				out = append(out, b.String())
+				b.Reset()
+				in = false
+			}
+		default:
+			b.WriteRune(c)
+			in = true
+		}
+	}
+	if in {
+		out = append(out, b.String())
+	}
+	return out
 }
 
 // parts splits a command line into the commands of its lists and pipelines.
-// Quoting is ignored, so text inside quotes is split too; this is used only
-// to look for commands that must never be offered again, where finding one
-// too many is the safe mistake.
+// What stands inside quotes or after a backslash is not split: the pattern
+// of a grep is not a pipeline. Substitutions are not looked into.
 func parts(cmdline string) []string {
-	rest := strings.NewReplacer("&&", "\n", "||", "\n", ";", "\n", "|", "\n", "&", "\n", "(", "\n", ")", "\n", "{", "\n", "}", "\n").Replace(cmdline)
+	var b strings.Builder
+	quote := rune(0)
+	escaped := false
+	for _, c := range cmdline {
+		switch {
+		case escaped:
+			escaped = false
+		case c == '\\' && quote != '\'':
+			escaped = true
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case strings.ContainsRune(";|&(){}\n", c):
+			c = '\n'
+		}
+		b.WriteRune(c)
+	}
 	var out []string
-	for _, p := range strings.Split(rest, "\n") {
+	for _, p := range strings.Split(b.String(), "\n") {
 		f := strings.Fields(p)
 		// Words of a loop or a condition that stand before a command.
 		for len(f) > 0 && leaders[f[0]] {
@@ -208,22 +283,38 @@ var keywords = map[string]bool{
 
 // lastCommand returns the part of a command line that was most likely still
 // running: the last command of a list such as "cd app && npm run dev". Every
-// earlier part of the list had already finished. Quoting is ignored, so a
-// separator inside quotes also splits; the worst outcome is a wrong class for
-// an unusual line, and no class runs anything the user did not type.
+// earlier part of the list had already finished. A separator inside quotes
+// or after a backslash is none.
 func lastCommand(cmdline string) string {
 	line := strings.TrimSpace(cmdline)
 	if first, _, _ := strings.Cut(line, " "); keywords[first] {
 		return line
 	}
-	for _, sep := range []string{"&&", "||", ";"} {
-		if i := strings.LastIndex(line, sep); i >= 0 {
-			if rest := strings.TrimSpace(line[i+len(sep):]); rest != "" {
-				line = rest
+	start, escaped := 0, false
+	quote := rune(0)
+	for i, c := range line {
+		switch {
+		case escaped:
+			escaped = false
+		case c == '\\' && quote != '\'':
+			escaped = true
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == ';' || strings.HasPrefix(line[i:], "&&") || strings.HasPrefix(line[i:], "||"):
+			n := 1
+			if c != ';' {
+				n = 2
+			}
+			if strings.TrimSpace(line[i+n:]) != "" {
+				start = i + n
 			}
 		}
 	}
-	return line
+	return strings.TrimSpace(line[start:])
 }
 
 func isAssignment(w string) bool {
@@ -271,14 +362,13 @@ func Decide(typed, expanded string, user []Rule) (class Class, check bool) {
 	}
 	for _, form := range []string{typed, expanded} {
 		for _, part := range parts(form) {
-			w, _ := words(part)
-			if c, matched := match(w, user); matched && (c == None || c == Resume) {
+			if c, matched := never(part, user); matched {
 				return c, false
 			}
 		}
 	}
 	tw, tsure := words(lastCommand(typed))
-	ct, mt := match(tw, user)
+	ct, mt := classify(lastCommand(typed), tw, user)
 	if len(tw) == 0 {
 		return None, false
 	}
@@ -286,7 +376,7 @@ func Decide(typed, expanded string, user []Rule) (class Class, check bool) {
 	if expanded != "" {
 		var ew []string
 		ew, esure = words(lastCommand(expanded))
-		ce, me = match(ew, user)
+		ce, me = classify(lastCommand(expanded), ew, user)
 	}
 	switch {
 	case mt:
@@ -309,6 +399,54 @@ func Decide(typed, expanded string, user []Rule) (class Class, check bool) {
 	return class, class == Auto && expanded != ""
 }
 
+// classify returns the class of one command. The user's rules are tried on
+// the command as written first, so that a rule can name a wrapper
+// ("prefill sudo kubefwd", "none sudo"), then all rules on the program
+// behind the wrappers.
+func classify(command string, w []string, user []Rule) (Class, bool) {
+	if raw := rawWords(command); len(raw) > 0 && len(user) > 0 {
+		if c, ok := matchSet(normalize(raw), user); ok {
+			return c, true
+		}
+	}
+	return match(w, user)
+}
+
+// rawWords are a command's words with nothing skipped but assignments.
+func rawWords(command string) []string {
+	f := fields(command)
+	for len(f) > 0 && isAssignment(f[0]) {
+		f = f[1:]
+	}
+	if len(f) == 0 {
+		return nil
+	}
+	return append([]string{filepath.Base(f[0])}, f[1:]...)
+}
+
+// never reports whether a "none" or "resume" rule matches one command of a
+// line. Where the program was found for certain, only it is asked. Where it
+// was not (a wrapper option this package does not know), every word is
+// tried as the program: one match too many costs a command that is not
+// offered again, one too few puts "git push" back at the prompt.
+func never(part string, user []Rule) (Class, bool) {
+	w, sure := words(part)
+	if c, ok := classify(part, w, user); ok && (c == None || c == Resume) {
+		return c, true
+	}
+	if sure {
+		return Default, false
+	}
+	f := fields(part)
+	for i := range f {
+		cand := append([]string{filepath.Base(f[i])}, f[i+1:]...)
+		if c, ok := match(cand, user); ok && (c == None || c == Resume) {
+			return c, true
+		}
+	}
+	return Default, false
+}
+
 // Simple reports whether cmdline is a single plain command: no lists, pipes,
 // redirections, substitutions, quoting or line breaks.
 func Simple(cmdline string) bool {
@@ -328,18 +466,22 @@ func match(w []string, user []Rule) (Class, bool) {
 		return Default, false
 	}
 	for _, set := range [][]Rule{user, Builtin} {
-		best := -1
-		var class Class
-		for _, r := range set {
-			if len(r.Words) > best && hasPrefix(w, r.Words) {
-				best, class = len(r.Words), r.Class
-			}
-		}
-		if best >= 0 {
-			return class, true
+		if c, ok := matchSet(w, set); ok {
+			return c, true
 		}
 	}
 	return Default, false
+}
+
+func matchSet(w []string, set []Rule) (Class, bool) {
+	best := -1
+	var class Class
+	for _, r := range set {
+		if len(r.Words) > best && hasPrefix(w, r.Words) {
+			best, class = len(r.Words), r.Class
+		}
+	}
+	return class, best >= 0
 }
 
 func hasPrefix(words, prefix []string) bool {
@@ -355,7 +497,8 @@ func hasPrefix(words, prefix []string) bool {
 }
 
 // Parse reads rules, one per line: a class, then the program and any words
-// that must follow it. Blank lines and lines starting with # are ignored.
+// that must follow it. Blank lines, lines starting with # and what follows
+// a # word on a line are ignored.
 func Parse(r io.Reader) ([]Rule, error) {
 	var rules []Rule
 	sc := bufio.NewScanner(r)
@@ -365,6 +508,12 @@ func Parse(r io.Reader) ([]Rule, error) {
 			continue
 		}
 		f := strings.Fields(line)
+		for i, w := range f {
+			if strings.HasPrefix(w, "#") {
+				f = f[:i]
+				break
+			}
+		}
 		c := Class(f[0])
 		switch c {
 		case Prefill, Auto, Reattach, Resume, None:
@@ -396,12 +545,57 @@ var fallbacks = map[string]string{
 	"opencode": "opencode --continue",
 }
 
+// notConversations are ways to start an agent that are not a conversation
+// to go back to.
+var notConversations = map[string]bool{
+	"exec": true, "e": true, "-p": true, "--print": true, "mcp": true, "mcp-server": true,
+	"app-server": true, "login": true, "logout": true, "run": true, "serve": true,
+	"review": true, "apply": true, "completion": true, "update": true, "doctor": true,
+	"config": true, "auth": true, "models": true, "upgrade": true,
+}
+
+// AgentAlone reports whether a line of class Resume is the agent and nothing
+// else: one command, started as a conversation. Rex resumes that itself, or
+// not at all; anything more is a line Rex does not resume, and the line is
+// its own way back.
+func AgentAlone(cmdline string) bool {
+	p := parts(cmdline)
+	if len(p) != 1 {
+		return false
+	}
+	w, _ := words(p[0])
+	for _, a := range w {
+		if notConversations[a] {
+			return false
+		}
+	}
+	return len(w) > 0
+}
+
 // Fallback returns the command to put at the prompt for a command of class
-// Resume, or "" if there is none for its program. It is only ever put at the
-// prompt: continuing a conversation is the user's call.
+// Resume, or "" if there is none. It is only ever put at the prompt:
+// continuing a conversation is the user's call.
+//
+// There is one only for a line that is the agent and nothing else. In
+// "cd app && claude" the conversation belongs to another directory than the
+// pane comes back in, and "codex exec ..." was no conversation.
 func Fallback(typed, expanded string) string {
 	for _, form := range []string{typed, expanded} {
-		if w := Words(form); len(w) > 0 && fallbacks[w[0]] != "" {
+		p := parts(form)
+		if len(p) != 1 {
+			continue
+		}
+		w, sure := words(p[0])
+		if !sure || len(w) == 0 || fallbacks[w[0]] == "" {
+			continue
+		}
+		plain := true
+		for _, a := range w[1:] {
+			if notConversations[a] {
+				plain = false
+			}
+		}
+		if plain {
 			return fallbacks[w[0]]
 		}
 	}

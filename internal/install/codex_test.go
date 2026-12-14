@@ -136,3 +136,82 @@ func TestCodexHookLeavesWhatItDoesNotUnderstand(t *testing.T) {
 		t.Error("an entry with a second command was taken for rexkeep's own")
 	}
 }
+
+// From a review.
+func TestCodexHookKeepsTheFirstBackupAndTheFileAsItIs(t *testing.T) {
+	home := t.TempDir()
+	path := CodexHooksPath(home)
+	os.MkdirAll(filepath.Dir(path), 0o700)
+	orig := `{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "a && b < c"}]}]}, "n": 12345678901234567890}` + "\n"
+	os.WriteFile(path, []byte(orig), 0o644)
+	var out bytes.Buffer
+	for i := 0; i < 2; i++ {
+		if err := CodexHook(home, "/bin/rexkeep", false, &out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := strings.Count(out.String(), "added"); n != 1 || !strings.Contains(out.String(), "already") {
+		t.Errorf("messages: %q", out.String())
+	}
+	backup, _ := os.ReadFile(path + ".rexkeep-backup")
+	if string(backup) != orig {
+		t.Errorf("the backup is not the file as it was:\n%s", backup)
+	}
+	data, _ := os.ReadFile(path)
+	for _, want := range []string{"12345678901234567890", "a && b < c"} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("%q was changed:\n%s", want, data)
+		}
+	}
+	// Another place for the binary: the entry is replaced, not doubled, and
+	// the backup stays the first one.
+	out.Reset()
+	if err := CodexHook(home, "/new/rexkeep", false, &out); err != nil || !strings.Contains(out.String(), "updated") {
+		t.Fatalf("%v %q", err, out.String())
+	}
+	data, _ = os.ReadFile(path)
+	if strings.Count(string(data), codexMark) != 1 || !strings.Contains(string(data), "/new/rexkeep") {
+		t.Errorf("after an update:\n%s", data)
+	}
+	if backup, _ := os.ReadFile(path + ".rexkeep-backup"); string(backup) != orig {
+		t.Error("the backup was replaced")
+	}
+	CodexHook(home, "/new/rexkeep", true, &out)
+	if backup, _ := os.ReadFile(path + ".rexkeep-backup"); string(backup) != orig {
+		t.Error("removing the hook replaced the backup")
+	}
+}
+
+func TestCodexHookRefusesWhatIsNotAnObject(t *testing.T) {
+	for _, content := range []string{"null", "[]", `"x"`, "{} {}", "3"} {
+		home := t.TempDir()
+		path := CodexHooksPath(home)
+		os.MkdirAll(filepath.Dir(path), 0o700)
+		os.WriteFile(path, []byte(content), 0o600)
+		if err := CodexHook(home, "/bin/rexkeep", false, &bytes.Buffer{}); err == nil {
+			t.Errorf("%q was accepted", content)
+		}
+		if data, _ := os.ReadFile(path); string(data) != content {
+			t.Errorf("%q was changed to %q", content, data)
+		}
+	}
+}
+
+func TestCodexHookSaysNothingAboutALinkWithoutTheEntry(t *testing.T) {
+	home := t.TempDir()
+	path := CodexHooksPath(home)
+	os.MkdirAll(filepath.Dir(path), 0o700)
+	target := filepath.Join(t.TempDir(), "hooks.json")
+	os.WriteFile(target, []byte("{}"), 0o600)
+	if err := os.Symlink(target, path); err != nil {
+		t.Skip(err)
+	}
+	var out bytes.Buffer
+	if err := CodexHook(home, "/bin/rexkeep", true, &out); err != nil || out.Len() != 0 {
+		t.Errorf("%v %q", err, out.String())
+	}
+	os.WriteFile(target, []byte(CodexSnippet("/bin/rexkeep")), 0o600)
+	if err := CodexHook(home, "/bin/rexkeep", true, &out); err != nil || !strings.Contains(out.String(), "remove the entry") {
+		t.Errorf("%v %q", err, out.String())
+	}
+}

@@ -1,6 +1,9 @@
 package policy
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestGlobalOptionsAreSkippedForMatching(t *testing.T) {
 	for cmd, want := range map[string]Class{
@@ -167,6 +170,95 @@ func TestWrapperOptions(t *testing.T) {
 	} {
 		if got := Classify(cmd, nil); got != want {
 			t.Errorf("Classify(%q) = %s, want %s", cmd, got, want)
+		}
+	}
+}
+
+// From a review: separators inside quotes are not separators.
+func TestQuotedTextIsNotSplit(t *testing.T) {
+	for cmd, want := range map[string]Class{
+		`tail -f app.log | grep -E "timeout|code|refused"`: Prefill,
+		`kubectl logs -f x | grep -E "(open|close)"`:       Prefill,
+		`stern api | grep -E 'a|pi|b'`:                     Prefill,
+		`echo "x; rm y"`:                                   Prefill,
+		`echo a\;rm b`:                                     Prefill,
+		`kubectl logs -f x | grep "rm"`:                    Prefill,
+		`'rm' -rf x`:                                       None,
+		`\rm x`:                                            None,
+		`echo "x" ; rm y`:                                  None,
+		`tail -f log | grep 'x' && git push`:               None,
+	} {
+		if got := Classify(cmd, nil); got != want {
+			t.Errorf("Classify(%q) = %s, want %s", cmd, got, want)
+		}
+	}
+}
+
+// From a review: where the program cannot be told for certain, "none" is
+// looked for behind every word.
+func TestNeverBehindWhatIsNotUnderstood(t *testing.T) {
+	for cmd, want := range map[string]Class{
+		"sudo -Eu root rm -rf x":           None,
+		"sudo -nu deploy git push":         None,
+		"sudo --user root git push":        None,
+		"timeout --signal KILL 5 git push": None,
+		`MSG="a b" git push`:               None,
+		"git 'push'":                       None,
+		"env -S rm stern x":                None,
+		"env -S 'stern x'":                 Prefill, // -S is a command line of its own: never run by itself
+		"sudo -En k9s":                     Auto,
+		"sudo -Eu root k9s":                Auto,
+		"sudo -Euroot k9s":                 Auto,
+		"sudo -Ex k9s":                     Prefill, // x is no option of sudo's
+		"kubectl logs -f rm":               Auto,    // a pod called rm: the program is known for certain
+	} {
+		if got := Classify(cmd, nil); got != want {
+			t.Errorf("Classify(%q) = %s, want %s", cmd, got, want)
+		}
+	}
+}
+
+// From a review: a rule of the user's may name a wrapper, and a comment may
+// follow a rule.
+func TestUserRulesMayNameAWrapper(t *testing.T) {
+	user, err := Parse(strings.NewReader("none sudo rm   # never\nprefill sudo kubefwd\nnone doas\nauto terraform plan # watch only\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cmd, want := range map[string]Class{
+		"sudo kubefwd svc":     Prefill,
+		"kubefwd svc":          Auto,
+		"sudo -E kubefwd svc":  Auto, // the rule says "sudo kubefwd", and this is not that
+		"doas k9s":             None,
+		"sudo k9s":             Auto,
+		"terraform plan":       Auto,
+		"cd x && sudo kubefwd": Prefill,
+	} {
+		if got := Classify(cmd, user); got != want {
+			t.Errorf("Classify(%q) = %s, want %s", cmd, got, want)
+		}
+	}
+}
+
+// From a review: the way back to a conversation is offered only for a line
+// that is the agent alone.
+func TestFallbackOnlyForTheAgentAlone(t *testing.T) {
+	for cmd, want := range map[string]string{
+		"claude":                      "claude --continue",
+		"claude --model opus":         "claude --continue",
+		"sudo -E codex":               "codex resume --last",
+		"cd app && claude":            "",
+		"claude && npm run dev":       "",
+		"git diff | claude -p review": "",
+		"claude -p review":            "",
+		"codex exec fix":              "",
+		"codex mcp-server":            "",
+	} {
+		if got := Fallback(cmd, ""); got != want {
+			t.Errorf("Fallback(%q) = %q, want %q", cmd, got, want)
+		}
+		if alone := AgentAlone(cmd); alone != (want != "") {
+			t.Errorf("AgentAlone(%q) = %v", cmd, alone)
 		}
 	}
 }

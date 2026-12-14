@@ -19,7 +19,7 @@ driver() {
   {
     print -r -- 'unset HISTFILE; autoload -Uz add-zsh-hook; zmodload -F zsh/files b:zf_chmod b:zf_rm'
     print -r -- "_rexkeep_dir=$work/block"
-    sed -n '/^_rexkeep_expand() {/,/^}/p; /^_rexkeep_declined() {/,/^}/p; /^_rexkeep_line_init() {/,/^}/p; /^_rexkeep_arm() {/,/^}/p' $hook
+    sed -n '/^_rexkeep_expand() {/,/^}/p; /^_rexkeep_declined() {/,/^}/p; /^_rexkeep_line_init() {/,/^}/p; /^_rexkeep_arm() {/,/^}/p; /^_rexkeep_setenv() {/,/^}/p; /^_rexkeep_env_again() {/,/^}/p' $hook
     print -rl -- "$@"
     print -r -- 'add-zsh-hook precmd _rexkeep_arm'
   } > $work/$name.zsh
@@ -38,6 +38,23 @@ driver new 'alias echo='\''echo RAN-42 end; echo'\' \
 driver gone '_rexkeep_cmd='\''rr end'\'' _rexkeep_run=1 _rexkeep_expect='\''echo RAN-$((40+2)) end'\'
 driver global 'alias rr='\''echo RAN-$((40+2))'\' 'alias -g end='\''end; echo MORE'\' \
   '_rexkeep_cmd='\''rr end'\'' _rexkeep_run=1 _rexkeep_expect='\''echo RAN-$((40+2)) end'\'
+
+# direnv is showing its own value of a variable the pane had set. "under"
+# is what a stand-in for rexkeep says is underneath it.
+print -r -- '#!/bin/sh
+[ "$1" = direnv-names ] && cat "$RK_UNDER"
+exit 0' > $work/rexkeep; chmod 700 $work/rexkeep
+print -r -- 'AWS_PROFILE=dev' > $work/under-same
+print -r -- 'AWS_PROFILE=other' > $work/under-other
+print -r -- 'AWS_PROFILE' > $work/under-none
+for name in same other none; do
+  driver direnv-$name "export REXKEEP_BIN=$work/rexkeep RK_UNDER=$work/under-$name DIRENV_DIFF=x AWS_PROFILE=proj" \
+    '_rexkeep_env=(AWS_PROFILE=dev); _rexkeep_env_again' \
+    '_rexkeep_cmd='\''echo RAN-$((40+2)) end'\'' _rexkeep_run=1'
+done
+driver direnv-unset "export REXKEEP_BIN=$work/rexkeep RK_UNDER=$work/under-none DIRENV_DIFF=x AWS_PROFILE=proj" \
+  '_rexkeep_env=(AWS_PROFILE); _rexkeep_env_again' \
+  '_rexkeep_cmd='\''echo RAN-$((40+2)) end'\'' _rexkeep_run=1'
 
 typeset -g out
 fails=0
@@ -118,5 +135,15 @@ done
 start 0 new; collect 1.5; [[ $out == *RAN-42* ]]; a=$?
 [[ $out == *'the alias in this line has changed'* ]]; b=$?; stop
 check alias-new $(( a != 0 && b == 0 )) "an alias that did not exist when the line was recorded stops it"
+
+start 0 direnv-same; collect 2.5; ran; a=$?; stop
+check direnv-same $(( a == 0 )) "direnv's value over the saved one is the pane as it was: the command runs"
+start 0 direnv-unset; collect 2.5; ran; a=$?; stop
+check direnv-unset $(( a == 0 )) "direnv's value over a variable the pane had unset, likewise"
+for name in other none; do
+  start 0 direnv-$name; collect 2.5; [[ $out == *RAN-42* ]]; a=$?
+  [[ $out == *'not started automatically: direnv has set AWS_PROFILE for this directory'* ]]; b=$?; declined; c=$?; stop
+  check direnv-$name $(( a != 0 && b == 0 && c == 0 )) "direnv's value over another than the saved one keeps the command from running"
+done
 
 exit $(( fails > 0 ))

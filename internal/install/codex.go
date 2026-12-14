@@ -1,6 +1,7 @@
 package install
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,26 +35,39 @@ func codexEntry(bin string) map[string]any {
 // CodexHook adds rexkeep's SessionStart hook to Codex's hooks file, or with
 // remove set takes it out again. Everything else in the file is kept, though
 // the file is written anew: its keys come out sorted and its layout changes,
-// so the file as it was is kept beside it as hooks.json.rexkeep-backup.
+// so the file as it was before rexkeep first changed it is kept beside it as
+// hooks.json.rexkeep-backup.
 //
 // A file that is a symbolic link is managed by something else (Home Manager,
 // a dotfiles tool) and is left alone; the entry to add is printed instead.
 func CodexHook(home, bin string, remove bool, out io.Writer) error {
 	path := CodexHooksPath(home)
 	if st, err := os.Lstat(path); err == nil && st.Mode()&os.ModeSymlink != 0 {
-		if remove {
-			fmt.Fprintf(out, "%s is a symbolic link and was not changed; remove the entry containing %q where the file is managed.\n", path, codexMark)
+		if !remove {
+			fmt.Fprintf(out, "%s is a symbolic link and was not changed. Add this where the file is managed:\n%s\n", path, CodexSnippet(bin))
 			return nil
 		}
-		fmt.Fprintf(out, "%s is a symbolic link and was not changed. Add this where the file is managed:\n%s\n", path, CodexSnippet(bin))
+		// Say so only if the entry is there to be removed.
+		if data, err := os.ReadFile(path); err == nil {
+			if doc, err := decode(data); err == nil {
+				hooks, _ := doc["hooks"].(map[string]any)
+				list, _ := hooks["SessionStart"].([]any)
+				for _, e := range list {
+					if isOurs(e) {
+						fmt.Fprintf(out, "%s is a symbolic link and was not changed; remove the entry containing %q where the file is managed.\n", path, codexMark)
+						break
+					}
+				}
+			}
+		}
 		return nil
 	}
 	doc := map[string]any{}
 	orig, err := os.ReadFile(path)
 	switch {
 	case err == nil:
-		if err := json.Unmarshal(orig, &doc); err != nil {
-			return fmt.Errorf("%s is not valid JSON and was not changed: %w", path, err)
+		if doc, err = decode(orig); err != nil {
+			return fmt.Errorf("%s was not changed: %w", path, err)
 		}
 	case errors.Is(err, os.ErrNotExist):
 		if remove {
@@ -74,10 +88,11 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 		return fmt.Errorf("%s: \"SessionStart\" is not a list; the file was not changed", path)
 	}
 	var kept []any
-	had := false
+	had, same := false, false
 	for _, e := range list {
 		if isOurs(e) {
 			had = true
+			same = same || command(e) == CodexCommand(bin)
 			continue
 		}
 		kept = append(kept, e)
@@ -87,6 +102,12 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 		return nil
 	case remove:
 		fmt.Fprintf(out, "removed the hook from %s\n", path)
+	case same && len(kept) == len(list)-1:
+		fmt.Fprintf(out, "the SessionStart hook is already in %s\n", path)
+		return nil
+	case had:
+		kept = append(kept, codexEntry(bin))
+		fmt.Fprintf(out, "updated the SessionStart hook in %s\n", path)
 	default:
 		kept = append(kept, codexEntry(bin))
 		fmt.Fprintf(out, "added a SessionStart hook to %s (new Codex sessions report themselves to Rex)\n", path)
@@ -96,8 +117,11 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 	}
 	hooks["SessionStart"] = kept
 	doc["hooks"] = hooks
-	data, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(doc); err != nil {
 		return err
 	}
 	mode := os.FileMode(0o600)
@@ -105,13 +129,45 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 		if st, err := os.Stat(path); err == nil {
 			mode = st.Mode().Perm()
 		}
-		if err := writeKeepingMode(path+".rexkeep-backup", orig, mode); err != nil {
-			return err
+		// The backup is the file as it was before rexkeep first touched
+		// it. A later run, which finds rexkeep's entry in the file, must
+		// not replace it.
+		backup := path + ".rexkeep-backup"
+		if _, err := os.Lstat(backup); !had || errors.Is(err, os.ErrNotExist) {
+			if err := writeKeepingMode(backup, orig, mode); err != nil {
+				return err
+			}
 		}
 	} else if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return writeKeepingMode(path, append(data, '\n'), mode)
+	return writeKeepingMode(path, buf.Bytes(), mode)
+}
+
+// decode reads a hooks file, which has to be one JSON object. Numbers are
+// kept as they are written, whatever their size.
+func decode(data []byte) (map[string]any, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, fmt.Errorf("not valid JSON: %w", err)
+	}
+	if dec.More() {
+		return nil, errors.New("more than one JSON value")
+	}
+	doc, ok := v.(map[string]any)
+	if !ok {
+		return nil, errors.New("not a JSON object")
+	}
+	return doc, nil
+}
+
+// command returns the command of an entry isOurs has accepted.
+func command(entry any) string {
+	c := entry.(map[string]any)["hooks"].([]any)[0].(map[string]any)
+	cmd, _ := c["command"].(string)
+	return cmd
 }
 
 // isOurs reports whether a SessionStart entry holds rexkeep's command and
@@ -131,4 +187,29 @@ func isOurs(entry any) bool {
 	}
 	cmd, _ := c["command"].(string)
 	return strings.HasSuffix(cmd, " "+codexMark)
+}
+
+// CodexHookBinary returns the program rexkeep's entry in Codex's hooks file
+// runs, and whether there is such an entry.
+func CodexHookBinary(home string) (bin string, found bool) {
+	data, err := os.ReadFile(CodexHooksPath(home))
+	if err != nil {
+		return "", false
+	}
+	doc, err := decode(data)
+	if err != nil {
+		return "", false
+	}
+	hooks, _ := doc["hooks"].(map[string]any)
+	list, _ := hooks["SessionStart"].([]any)
+	for _, e := range list {
+		if isOurs(e) {
+			bin = strings.TrimSuffix(command(e), " "+codexMark)
+			if len(bin) >= 2 && bin[0] == '\'' && bin[len(bin)-1] == '\'' {
+				bin = strings.ReplaceAll(bin[1:len(bin)-1], `'\''`, "'")
+			}
+			return bin, true
+		}
+	}
+	return "", false
 }

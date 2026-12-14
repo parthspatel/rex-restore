@@ -36,6 +36,7 @@ type harness struct {
 	server  *exec.Cmd
 	daemon  *exec.Cmd
 	tmux    string // socket of the private tmux server, if one was started
+	shell   string // the panes' shell when it is not zsh; see useBash
 }
 
 // passEnv are the only variables of the caller that reach the server, its
@@ -330,6 +331,7 @@ type pane struct {
 	h     *harness
 	name  string
 	block string
+	shell string // the program at its prompt
 }
 
 var (
@@ -341,6 +343,12 @@ var (
 // the rexkeep hook, "zdot-plain" does not.
 func (h *harness) newPane(name, zdot string) *pane {
 	h.t.Helper()
+	shell := "zsh"
+	if h.shell != "" {
+		shell, zdot = h.shell, "zdot-"+h.shell
+	}
+	// Always a ZDOTDIR of the test's: without one the pane would read the
+	// real startup files of the account.
 	out := h.mustRex("new", name, "--json", "--cwd", filepath.Join(h.dir, "work"), "--env", "ZDOTDIR="+filepath.Join(h.dir, zdot))
 	session := sessionID.FindString(out)
 	if session == "" {
@@ -350,9 +358,39 @@ func (h *harness) newPane(name, zdot string) *pane {
 	if block == "" {
 		h.t.Fatalf("session %s has no block", session)
 	}
-	p := &pane{h, name, block}
+	p := &pane{h, name, block, shell}
 	p.waitPrompt()
 	return p
+}
+
+// useBash makes bash the shell of every pane of this harness, with the
+// rexkeep hook in its startup file. Call it before the first pane.
+//
+// Rex starts the account's login shell whatever SHELL says, and with the
+// account's real home directory. So the panes start zsh as always, with a
+// startup file of the test's that does one thing: replace itself by bash.
+// That is also what people who use bash under a zsh login do.
+func (h *harness) useBash(bash string) {
+	h.t.Helper()
+	hook, err := exec.Command(h.keepBin, "hook", "bash").Output()
+	if err != nil {
+		h.t.Fatalf("rexkeep hook bash: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(h.dir, "zdot-bash"), 0o700); err != nil {
+		h.t.Fatal(err)
+	}
+	h.write("rexkeep.bash", string(hook))
+	h.write("bashrc", "unset HISTFILE\n"+
+		fmt.Sprintf("export REX_SERVER=%q REXKEEP_SERVER=%q E2E_DIR=%q\n", h.addr(), h.addr(), h.dir)+
+		fmt.Sprintf("PATH=%q:$PATH\n", filepath.Join(h.dir, "bin"))+
+		fmt.Sprintf("export REXKEEP_STATE_DIR=%q REXKEEP_BIN=%q REXKEEP_REX=%q REXKEEP_POLICY=%q\n",
+			filepath.Join(h.dir, "rk"), h.keepBin, h.rexBin, filepath.Join(h.dir, "policy"))+
+		"[ -r \"$E2E_DIR/rc-extra.zsh\" ] && . \"$E2E_DIR/rc-extra.zsh\"\n"+
+		fmt.Sprintf(". %q\n", filepath.Join(h.dir, "rexkeep.bash"))+
+		"PS1='e2e% '\n")
+	h.write("zdot-bash/.zshrc", "unset HISTFILE; SAVEHIST=0\n"+
+		fmt.Sprintf("exec %q --noprofile --rcfile %q -i\n", bash, filepath.Join(h.dir, "bashrc")))
+	h.shell = "bash"
 }
 
 func (p *pane) dir() string {
@@ -410,7 +448,7 @@ func (p *pane) waitPrompt() {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		prog, line = p.program(), p.lastLine()
-		if prog == "zsh" && strings.HasPrefix(line, strings.TrimSpace(prompt)) {
+		if prog == p.shell && strings.HasPrefix(line, strings.TrimSpace(prompt)) {
 			return
 		}
 		if time.Now().After(deadline) {

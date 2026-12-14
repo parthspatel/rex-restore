@@ -187,3 +187,22 @@ func TestNothingSaved(t *testing.T) {
 		t.Errorf("%+v %q", res, out)
 	}
 }
+
+// From a review: a saved directory that is gone is reported, so that no
+// command is started by itself somewhere else.
+func TestALostDirectoryIsReported(t *testing.T) {
+	dir := t.TempDir()
+	gone := filepath.Join(t.TempDir(), "gone")
+	put(t, dir, "live", "cwd", gone+"\n", run1)
+	put(t, dir, "live", "running", "just dev\n", run1)
+	res, _ := run(t, dir, run2)
+	if res.Cwd != "" || res.CwdLost != gone {
+		t.Errorf("Cwd=%q CwdLost=%q", res.Cwd, res.CwdLost)
+	}
+	dir = t.TempDir()
+	here := t.TempDir()
+	put(t, dir, "live", "cwd", here+"\n", run1)
+	if res, _ := run(t, dir, run2); res.Cwd != here || res.CwdLost != "" {
+		t.Errorf("Cwd=%q CwdLost=%q", res.Cwd, res.CwdLost)
+	}
+}

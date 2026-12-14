@@ -380,12 +380,21 @@ func TestEnvironment(t *testing.T) {
 	if data, _ := os.ReadFile(filepath.Join(a.dir(), "live", "env")); strings.Contains(string(data), "from-zshrc") {
 		t.Errorf("a value from the startup file was saved:\n%s", data)
 	}
+	// Pane c starts its command in a directory that will be gone.
+	c := h.newPane("c", "zdot")
+	c.run("mkdir $E2E_DIR/gone && cd $E2E_DIR/gone")
+	c.waitPrompt()
 	a.run("e2e-env a")
 	b.run("e2e-env b")
+	c.run("e2e-env c")
 	a.waitProgram("sleep")
 	b.waitProgram("sleep")
+	c.waitProgram("sleep")
 	time.Sleep(3 * time.Second) // outlive REXKEEP_MIN_UPTIME
 	if err := os.Remove(filepath.Join(h.dir, "kube")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(h.dir, "gone")); err != nil {
 		t.Fatal(err)
 	}
 	want := "a profile=[" + evil + "] region=[mine] kube=[]"
@@ -409,9 +418,19 @@ func TestEnvironment(t *testing.T) {
 		h.waitFor(fmt.Sprintf("pane b's reason (start %d)", n), 10*time.Second, func() bool {
 			return strings.Contains(b.screen(), notes[n])
 		})
+		c.waitPrompt()
+		h.waitFor(fmt.Sprintf("pane c's command to be at the prompt (start %d)", n), 15*time.Second, func() bool {
+			return strings.HasPrefix(strings.TrimSpace(c.lastLine()), strings.TrimSpace(prompt)+" e2e-env c")
+		})
+		h.waitFor(fmt.Sprintf("pane c's reason (start %d)", n), 10*time.Second, func() bool {
+			return strings.Contains(c.screen(), "not started automatically: its directory")
+		})
 		time.Sleep(3 * time.Second)
 		if c := count(h.lines("env.log"), bRan); c != 1 {
 			t.Fatalf("start %d: pane b's command ran %d times, want 1:\n%s", n, c, strings.Join(h.lines("env.log"), "\n"))
+		}
+		if n := count(h.lines("env.log"), "c profile=[] region=[from-zshrc] kube=[]"); n != 1 {
+			t.Fatalf("pane c's command ran %d times, want 1: it has lost its directory", n)
 		}
 	}
 	if !strings.Contains(b.screen(), "rexkeep: not restored: KUBECONFIG names no file") {
@@ -526,5 +545,92 @@ func TestAgentRexDoesNotResume(t *testing.T) {
 	time.Sleep(3 * time.Second)
 	if n := len(h.lines("agent.log")); n != 1 {
 		t.Errorf("the agent started %d times, want 1", n)
+	}
+}
+
+// TestBash: a pane whose shell is bash gets its output, directory and
+// variables back. Its command runs again by itself where bash can show it
+// first (4.0 and later), and is offered again after a second crash, which
+// shows that a command started that way is recorded like one the user
+// typed. bash 3.2 puts it in the history, one Up arrow away, and never runs
+// it.
+func TestBash(t *testing.T) {
+	for _, bash := range bashes() {
+		t.Run(bash, func(t *testing.T) {
+			major, err := exec.Command(bash, "-c", "echo ${BASH_VERSINFO[0]}").Output()
+			if err != nil {
+				t.Skip(err)
+			}
+			fills := strings.TrimSpace(string(major)) >= "4"
+			h := newHarness(t)
+			h.write("policy", "auto e2e-env\n")
+			h.write("rc-extra.zsh", "export REXKEEP_MIN_UPTIME=2 REXKEEP_AUTO_DELAY=1 REXKEEP_MAX_STARTS=9\n")
+			h.useBash(bash)
+			h.start()
+			h.startDaemon()
+			p := h.newPane("b", "")
+			defer func() {
+				if t.Failed() {
+					t.Logf("the pane at the end:\n%s\nenv.log:\n%s", p.screen(), strings.Join(h.lines("env.log"), "\n"))
+					ls, _ := exec.Command("/bin/ls", "-lTaR", p.dir(), filepath.Join(h.dir, "rk")).CombinedOutput()
+					t.Logf("state:\n%s", ls)
+				}
+			}()
+			p.run("cd sub && export AWS_PROFILE=dev && echo MARK-$((40+2))")
+			p.waitPrompt()
+			h.waitFor("the variable to be saved", 10*time.Second, func() bool {
+				data, _ := os.ReadFile(filepath.Join(p.dir(), "live", "env"))
+				return strings.Contains(string(data), "AWS_PROFILE=dev")
+			})
+			p.run("e2e-env b")
+			p.waitProgram("sleep")
+			h.waitFor("the command to be recorded", 5*time.Second, func() bool {
+				data, _ := os.ReadFile(filepath.Join(p.dir(), "live", "running"))
+				return strings.TrimSpace(string(data)) == "e2e-env b"
+			})
+			want := "b profile=[dev] region=[] kube=[]"
+			time.Sleep(3 * time.Second) // outlive REXKEEP_MIN_UPTIME
+
+			h.crash()
+			h.start()
+			if !fills {
+				p.waitPrompt()
+				p.waitScreen("rexkeep: was running: e2e-env b (the Up arrow brings it back)")
+				time.Sleep(3 * time.Second)
+				if n := count(h.lines("env.log"), want); n != 1 {
+					t.Fatalf("the command ran %d times before anyone asked, want 1", n)
+				}
+				p.key("up")
+				p.key("enter")
+			}
+			h.waitFor("the command to run again", 25*time.Second, func() bool { return count(h.lines("env.log"), want) == 2 })
+			p.waitProgram("sleep")
+			if !strings.Contains(p.screen(), "MARK-42") {
+				t.Errorf("the output from before the crash is not back:\n%s", tail(p.screen()))
+			}
+			if cwd := p.foreground().Cwd; !sameDir(cwd, filepath.Join(h.dir, "work", "sub")) {
+				t.Errorf("the command runs in %s, want work/sub", cwd)
+			}
+			if !fills {
+				return
+			}
+			// Again, without a key pressed in between: the command bash
+			// started by itself was recorded like one the user typed. This
+			// time with a long wait, and Ctrl-C during it: the command
+			// stays at the prompt and does not run.
+			time.Sleep(3 * time.Second)
+			h.write("rc-extra.zsh", "export REXKEEP_MIN_UPTIME=2 REXKEEP_AUTO_DELAY=30 REXKEEP_MAX_STARTS=9\n")
+			h.crash()
+			h.start()
+			p.waitScreen("any key cancels")
+			p.key("ctrl+c")
+			p.waitPrompt()
+			h.waitFor("the command to stay at the prompt", 10*time.Second, func() bool {
+				return strings.HasPrefix(strings.TrimSpace(p.lastLine()), strings.TrimSpace(prompt)+" e2e-env b")
+			})
+			if n := count(h.lines("env.log"), want); n != 2 {
+				t.Errorf("the command ran %d times, want 2: the wait was cancelled", n)
+			}
+		})
 	}
 }

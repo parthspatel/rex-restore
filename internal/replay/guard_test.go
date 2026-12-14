@@ -371,3 +371,26 @@ func TestGuardUsesTheServersEndOverALateStamp(t *testing.T) {
 		t.Errorf("a note about the current run was used: %s", why)
 	}
 }
+
+// From a review: a command that was only ever offered (the rules file was
+// broken at that restart, or its rule was added since) is not started by
+// itself from "pending": nothing has shown how long it lives.
+func TestGuardDoesNotStartWhatWasOnlyOffered(t *testing.T) {
+	dir := t.TempDir()
+	if ok, _ := DefaultGuard.Allow(dir, Result{Replayed: true, Running: "stern api"}, run2, 1); ok {
+		t.Fatal("a command that never ran under the guard was started")
+	}
+	// And it stays that way until it has run.
+	if ok, _ := DefaultGuard.Allow(dir, Result{Replayed: true, Running: "stern api"}, run3, 1); ok {
+		t.Fatal("released without having run")
+	}
+	// One the guard had let run, and that did not get to start before the
+	// server went away again, is still let run.
+	dir = t.TempDir()
+	if ok, why := DefaultGuard.Allow(dir, ranFor("k9s", run1.Started, 30*time.Minute), run2, 1); !ok {
+		t.Fatal(why)
+	}
+	if ok, why := DefaultGuard.Allow(dir, Result{Replayed: true, Running: "k9s"}, run3, 1); !ok {
+		t.Fatalf("a command allowed at the last restart is held: %s", why)
+	}
+}

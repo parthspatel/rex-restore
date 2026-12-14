@@ -1,0 +1,256 @@
+#!/bin/zsh -f
+# Drives the bash hook in a pseudo-terminal, with a stand-in for rexkeep and
+# without Rex, and checks what is put at the first prompt, what each key does
+# during the wait before a command runs by itself, and which commands are
+# recorded as running.
+#
+#   zsh -f prompt.bash.zsh /path/to/rexkeep.bash /path/to/bash
+#
+# The shells it starts read no startup files and have no history file.
+emulate -L zsh
+zmodload zsh/zpty zsh/zselect zsh/datetime || exit 2
+hook=$1 bash=$2
+work=$(mktemp -d /tmp/rk-bpty-XXXXXX) || exit 2
+trap 'rm -rf $work' EXIT
+block=$work/state/blocks/t
+major=$($bash -c 'echo ${BASH_VERSINFO[0]}')
+
+# The stand-in answers "replay" with the lines the test has prepared and
+# notes how it was asked.
+mkdir -p $work/bin
+print -r -- '#!/bin/sh
+case $1 in
+  replay) printf "%s\n" "${REXKEEP_PREFILL_ONLY-}" > "$RK_WORK/only"; cat "$RK_WORK/replay" 2>/dev/null ;;
+  direnv-names) cat "$RK_WORK/under" 2>/dev/null ;;
+esac
+exit 0' > $work/bin/rexkeep
+chmod 700 $work/bin/rexkeep
+
+typeset -g out
+integer fails=0 answered=0 hold=0
+# Answer each status request the way a terminal does, unless held back.
+pump() {
+  local chunk
+  if zpty -r -t z chunk 2>/dev/null; then out+=$chunk; else zselect -t 2; fi
+  if (( ! hold )); then
+    local marks=${out//$'\e'\[5n/$'\005'}
+    marks=${marks//[^$'\005']/}
+    while (( ${#marks} > answered )); do
+      (( answered++ )); zpty -w -n z $'\e[0n'
+    done
+  fi
+}
+collect() {
+  local -F until=$(( EPOCHREALTIME + $1 ))
+  while (( EPOCHREALTIME < until )); do pump; done
+}
+await() {
+  local -F until=$(( EPOCHREALTIME + ${2:-10} ))
+  while [[ $out != *$1* ]]; do
+    (( EPOCHREALTIME < until )) || { print -r -- "FAIL  never saw: $1"; (( fails++ )); return 1 }
+    pump
+  done
+}
+ran() { [[ $out == *$'RAN-42 end\r'* ]] }
+declined() { [[ -s $block/declined ]] }
+check() {
+  if (( $2 )); then print -r -- "ok    $1: $3"; else print -r -- "FAIL  $1: $3"; (( fails++ )); print -r -- "      ${(qqqq)out[-300,-1]}"; fi
+}
+# start DELAY REPLAY-LINES [RC-LINES-BEFORE-THE-HOOK [RC-LINES-AFTER]]
+start() {
+  out= answered=0
+  # The shell before this one may still be saving.
+  repeat 20; do rm -rf $work/state $work/only 2>/dev/null && break; zselect -t 10; done
+  mkdir -p $block
+  print -r -- "$2" > $work/replay
+  print -r -- "unset HISTFILE; PS1='P> '
+${3-}
+source $hook
+${4-}" > $work/rc
+  # "stty sane": zpty starts with echo off, and bash then draws no line.
+  zpty -b z "stty sane; exec env -i HOME=/nonexistent TERM=xterm-256color PATH=/usr/bin:/bin RK_WORK=${(q)work} REX_BLOCK=block:t REXKEEP_STATE_DIR=${(q)work}/state REXKEEP_BIN=${(q)work}/bin/rexkeep ${1:+REXKEEP_AUTO_DELAY=${(q)1}} ${(q)bash} --noprofile --rcfile ${(q)work}/rc -i"
+}
+stop() { zpty -d z 2>/dev/null }
+type() { zpty -w -n z "$1" }
+running() { [[ -e $block/live/running ]] && print -r -- "$(<$block/live/running)" }
+# run LINE: type a line that blocks, and say what was recorded for it.
+run() {
+  local -F until=$(( EPOCHREALTIME + 3 ))
+  rm -f $block/live/running
+  type "$1"$'\r'
+  REPLY=
+  while (( EPOCHREALTIME < until )); do
+    pump
+    [[ -e $block/live/running ]] && { REPLY=$(<$block/live/running); break }
+  done
+  collect 0.2
+}
+# done: end the blocking command and wait for the prompt to take note.
+finish() {
+  local -F until=$(( EPOCHREALTIME + 3 ))
+  type $'\C-d'
+  while [[ -e $block/live/running ]] && (( EPOCHREALTIME < until )); do pump; done
+  collect 0.2
+}
+
+auto=$'auto\techo RAN-$((40+2)) end'
+waiting='any key cancels'
+
+if (( major < 4 )); then
+  start "" $auto; await 'P> '; collect 3.0; ran; a=$?
+  [[ $out == *'rexkeep: was running: echo RAN-$((40+2)) end (the Up arrow brings it back)'* ]]; b=$?
+  [[ $(<$work/only) == 1 ]]; c=$?
+  type $'\e[A'; collect 0.3; type $'\r'; collect 0.8; ran; d=$?; stop
+  check old-bash $(( a != 0 && b == 0 && c == 0 && d == 0 )) "the command is one Up arrow away and never runs by itself"
+else
+  start "" $auto; await $waiting; collect 0.8; ran; a=$?; collect 2.3; ran; b=$?; declined; c=$?
+  [[ $(<$work/only) == 0 ]]; d=$?; stop
+  check timeout $(( a != 0 && b == 0 && c != 0 && d == 0 )) "waits, then runs by itself"
+
+  start "" $auto; await $waiting; type x; collect 2.8; ran; a=$?; declined; c=$?
+  type $'\r'; collect 0.8; [[ $out == *$'RAN-42 endx\r'* ]]; b=$?; stop
+  check letter $(( a != 0 && b == 0 && c == 0 )) "a letter cancels, is typed after the command, and the refusal is noted"
+
+  start "" $auto; await $waiting; type $'\r'; collect 0.8; ran; a=$?; stop
+  check enter $(( a == 0 )) "Enter runs it at once"
+
+  start "" $auto; await $waiting; type $'\C-c'; collect 2.8; ran; a=$?; declined; c=$?
+  type $'\r'; collect 0.8; ran; b=$?; stop
+  check ctrl-c $(( a != 0 && b == 0 && c == 0 )) "Ctrl-C cancels, leaves the command in the line, and the refusal is noted"
+
+  start "" $auto; await $waiting; type $'\e[D'; collect 2.8; ran; a=$?; declined; c=$?
+  type $'Z\r'; collect 0.8; [[ $out == *$'RAN-42 enZd\r'* ]]; b=$?; stop
+  check arrow $(( a != 0 && b == 0 && c == 0 )) "an arrow key cancels and moves the cursor"
+
+  start "" $auto; await $waiting; type $'zz\necho PASTED\n'; collect 2.8; ran; a=$?
+  [[ $out == *$'PASTED\r'* || $out == *RAN-42* ]]; b=$?; declined; c=$?; stop
+  check paste $(( a != 0 && b != 0 && c == 0 )) "pasted lines cancel and run nothing"
+
+  start "" $auto; await $waiting; type $'\e[200~zz\necho PASTED\n\e[201~'; collect 2.8
+  [[ $out == *$'PASTED\r'* || $out == *RAN-42* ]]; b=$?; stop
+  check paste-marked $(( b != 0 )) "a paste the terminal marks as one runs nothing"
+
+  start 0 $auto; await 'P> '; collect 1.0; ran; a=$?; stop
+  check zero $(( a == 0 )) "a delay of 0 runs at once"
+
+  start abc $auto; await $waiting; collect 0.8; ran; a=$?; collect 2.3; ran; b=$?; stop
+  check typo $(( a != 0 && b == 0 )) "a delay that is not a number still waits"
+
+  start 0 $'prefill\techo RAN-$((40+2)) end\nnote\tsomething to know'; await 'P> '; collect 1.5; ran; a=$?
+  [[ $out == *'rexkeep: something to know'* ]]; c=$?
+  type $'\r'; collect 0.8; ran; b=$?; stop
+  check prefill $(( a != 0 && b == 0 && c == 0 )) "a command that is only offered waits for Enter, with its note above"
+
+  start 0 $'attach\techo RAN-$((40+2)) end'; await 'P> '; collect 1.0; ran; a=$?; stop
+  check attach $(( a == 0 )) "a session is attached to again without a wait"
+
+  hold=1
+  start 0 $auto; await 'P> '; type 'echo TYPED'; collect 0.5; hold=0; collect 1.0; ran; a=$?
+  [[ $out == *'rexkeep: was running: echo RAN-$((40+2)) end'* ]]; b=$?
+  type $'\r'; collect 0.8; [[ $out == *$'\rTYPED\r'* ]]; c=$?; stop
+  check type-ahead $(( a != 0 && b == 0 && c == 0 )) "keys typed before the prompt keep the line; the command is only named"
+
+  hold=1
+  start 0 $auto; await 'P> '; type $'echo FIRST\r'; await $'\rFIRST\r'; hold=0; collect 1.5; ran; a=$?
+  [[ $out == *'P> echo RAN-$((40+2)) end'* ]]; b=$?; stop
+  check foreign $(( a != 0 && b == 0 )) "after a command that ran before anything was offered, the saved one is shown and not run"
+
+  rr="alias rr='echo RAN-\$((40+2))'"
+  same=$'auto\trr end\nexpect\techo RAN-$((40+2)) end'
+  start 0 $same $rr; await 'P> '; collect 1.0; ran; a=$?; stop
+  check alias-same $(( a == 0 )) "an alias that expands as recorded runs"
+
+  start 0 $same "alias rr='echo RAN-\$((40+2)) --force'"; await 'P> '; collect 1.5; [[ $out == *RAN-42* ]]; a=$?
+  [[ $out == *'the alias in this line has changed'* ]]; b=$?; stop
+  check alias-changed $(( a != 0 && b == 0 )) "an alias that has changed leaves the command at the prompt"
+
+  start 0 $same; await 'P> '; collect 1.5; [[ $out == *RAN-42* ]]; a=$?
+  [[ $out == *'the alias in this line has changed'* ]]; b=$?; stop
+  check alias-gone $(( a != 0 && b == 0 )) "an alias that is gone leaves the command at the prompt"
+
+  start 0 $'auto\techo plain\nexpect\techo plain' "alias echo='echo RAN-42 end; echo'"; await 'P> '; collect 1.5
+  [[ $out == *RAN-42\ end$'\r'* ]]; a=$?; stop
+  check alias-new $(( a != 0 )) "an alias that did not exist when the line was recorded stops it"
+
+  # direnv is showing its own value of a variable the pane had set; the
+  # stand-in says what is underneath it.
+  saved=$'env\tAWS_PROFILE=dev\nauto\techo RAN-$((40+2)) end'
+  print -r -- 'AWS_PROFILE=dev' > $work/under
+  start 0 $saved "" 'export DIRENV_DIFF=x AWS_PROFILE=proj'; await 'P> '; collect 1.5; ran; a=$?; stop
+  check direnv-same $(( a == 0 )) "direnv's value over the saved one is the pane as it was: the command runs"
+  print -r -- 'AWS_PROFILE=other' > $work/under
+  start 0 $saved "" 'export DIRENV_DIFF=x AWS_PROFILE=proj'; await 'P> '; collect 1.5; ran; a=$?
+  [[ $out == *'not started automatically: direnv has set AWS_PROFILE for this directory'* ]]; b=$?; declined; c=$?; stop
+  check direnv-other $(( a != 0 && b == 0 && c == 0 )) "direnv's value over another than the saved one keeps the command from running"
+  rm -f $work/under
+
+  start 0 $'cd\t/nonexistent/rk\nauto\techo RAN-$((40+2)) end'; await 'P> '; collect 1.5; ran; a=$?
+  [[ $out == *'not started automatically: its directory could not be entered'* ]]; b=$?; stop
+  check no-directory $(( a != 0 && b == 0 )) "a directory that cannot be entered keeps the command from running"
+
+  start 0 $'env\tRK_FIXED=2\nauto\techo RAN-$((40+2)) end' 'readonly RK_FIXED=1'; await 'P> '; collect 1.5; ran; a=$?
+  [[ $out == *'not started automatically: RK_FIXED could not be set'* ]]; b=$?; declined; c=$?; stop
+  check envfail $(( a != 0 && b == 0 && c == 0 )) "a variable that cannot come back keeps the command from running"
+fi
+
+# Which commands are recorded as running.
+start 0 "" "set -o noclobber; alias k=cat; alias sd='env '; HISTCONTROL=ignoreboth" $'PROMPT_COMMAND+=$\'\\n\'"true after"'
+await 'P> '; collect 0.5
+run 'cat'; a=$REPLY; finish; [[ ! -e $block/live/running ]]; b=$?
+check record $(( b == 0 )) "nothing is running at a prompt"
+[[ $a == cat ]]; check record-plain $(( $? == 0 )) "a plain command is recorded ($a)"
+run 'cat'; a=$REPLY; finish
+[[ $a == cat ]]; check record-repeat $(( $? == 0 )) "a repeated line is recorded though the history skips it ($a)"
+run ' cat -u'; a=$REPLY; finish
+[[ -z $a ]]; check record-space $(( $? == 0 )) "a line kept out of the history is not recorded, nor the line before it ($a)"
+run 'cat | cat'; a=$REPLY; finish
+[[ $a == 'cat | cat' ]]; check record-pipe $(( $? == 0 )) "a pipeline is recorded whole ($a)"
+if (( major >= 4 )); then
+  run 'k -u'; a=$REPLY; finish
+  [[ $a == $'k -u\ncat -u' ]]; check record-alias $(( $? == 0 )) "an alias is recorded as typed and as it expands (${(qqqq)a})"
+  run 'sd k'; a=$REPLY; finish
+  [[ $a == $'sd k\nenv cat' ]]; check record-alias-blank $(( $? == 0 )) "the word after an alias ending in a blank is expanded too (${(qqqq)a})"
+fi
+run 'while :; do cat; break; done'; a=$REPLY; finish
+[[ $a == 'while :; do cat; break; done' ]]; check record-loop $(( $? == 0 )) "a loop is recorded ($a)"
+# The hangup: the shell leaves without another prompt and notes when.
+run 'cat -u'; stop
+() { local -F until=$(( EPOCHREALTIME + 3 )); while [[ ! -s $block/live/ended ]] && (( EPOCHREALTIME < until )); do zselect -t 5; done }
+[[ -s $block/live/ended && -e $block/live/running ]]; check hangup $(( $? == 0 )) "a hangup leaves the command recorded and notes the time"
+
+# Another DEBUG trap is left alone, and then nothing is recorded.
+start 0 "" "trap ': mine' DEBUG"; await 'P> '; collect 0.5
+run 'cat'; a=$REPLY; type $'\C-d'; collect 0.3
+type $'trap -p DEBUG\r'; collect 0.5; [[ $out == *"trap -- ': mine' DEBUG"* ]]; b=$?; stop
+check foreign-trap $(( b == 0 )) "a DEBUG trap that is already set is left alone" && [[ -z $a ]]
+check foreign-trap-quiet $(( ${#a} == 0 )) "and nothing is recorded then"
+
+# A stand-in for bash-preexec: the same contract, a list of functions run
+# before each command the user enters.
+print -r -- 'bash_preexec_imported=1; preexec_functions=(); __bp_go=
+__bp_arm() { __bp_go=1; }
+__bp_dbg() {
+  [ -n "$__bp_go" ] || return 0
+  case $BASH_COMMAND in __bp_*|_rexkeep_*) return 0 ;; esac
+  __bp_go=
+  local f; for f in "${preexec_functions[@]}"; do "$f" x; done
+}
+trap __bp_dbg DEBUG
+PROMPT_COMMAND="$PROMPT_COMMAND
+__bp_arm"' > $work/bp.bash
+start 0 "" "" "source $work/bp.bash"; await 'P> '; collect 0.5
+run 'cat'; a=$REPLY; finish; [[ ! -e $block/live/running ]]; b=$?; stop
+check preexec $(( b == 0 )) "with bash-preexec loaded the hook is one of its functions" 
+[[ $a == cat ]]; check preexec-record $(( $? == 0 )) "and records through it ($a)"
+
+# PROMPT_COMMAND as an array (bash 5.1 and later).
+if $bash -c '(( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) ))'; then
+  start 0 "" 'PROMPT_COMMAND=("true first")' 'PROMPT_COMMAND+=("true last")'; await 'P> '; collect 0.5
+  run 'cat'; a=$REPLY; finish; [[ ! -e $block/live/running ]]; b=$?
+  type $'declare -p PROMPT_COMMAND\r'; collect 0.5
+  [[ $out == *'[0]="_rexkeep_precmd" [1]="true first" [2]="true last" [3]="_rexkeep_ready")'* ]]; c=$?; stop
+  check array $(( b == 0 && c == 0 )) "a PROMPT_COMMAND that is an array keeps its form, the hook first and last"
+  [[ $a == cat ]]; check array-record $(( $? == 0 )) "and commands are recorded ($a)"
+fi
+
+exit $(( fails > 0 ))

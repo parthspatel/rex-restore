@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -15,6 +16,11 @@ import (
 //	live/env_base  the allowed variables at the shell's first prompt
 //	live/env       the allowed variables whose value differs from the baseline
 //	env_applied    names a restore gave the shell before that first prompt
+//	env.seq        which prompt's save was written last
+//
+// In both files in live/, a name alone on a line is a variable with a value
+// that is not saved. In env it means the pane gave it that value: it cannot
+// be put back, and the pane is then not as it was.
 //
 // The two files in live/ move to restored/ with the rest of the generation.
 
@@ -28,14 +34,16 @@ import (
 //
 // Each prompt starts a Save of its own in the background. They take turns,
 // and one that finds no baseline yet waits a moment for the one that takes
-// it, so that a quick second prompt is not lost.
-func Save(blockDir string, environ, user []string, base bool) error {
+// it, so that a quick second prompt is not lost. seq, "<shell pid>:<prompt
+// number>" or empty, puts them in order: a Save from an earlier prompt of
+// the same shell than the last one written does nothing.
+func Save(blockDir string, environ, user []string, base bool, seq string) error {
 	live := filepath.Join(blockDir, "live")
 	if err := os.MkdirAll(live, 0o700); err != nil {
 		return err
 	}
 	for try := 0; ; try++ {
-		done, err := save(blockDir, live, environ, user, base)
+		done, err := save(blockDir, live, environ, user, base, seq)
 		if done || err != nil || try >= 10 {
 			return err
 		}
@@ -43,7 +51,20 @@ func Save(blockDir string, environ, user []string, base bool) error {
 	}
 }
 
-func save(blockDir, live string, environ, user []string, base bool) (done bool, err error) {
+// older reports whether seq is from an earlier prompt of the same shell
+// than last.
+func older(seq, last string) bool {
+	pid, n, ok := strings.Cut(seq, ":")
+	lastPid, lastN, lastOK := strings.Cut(last, ":")
+	if !ok || !lastOK || pid != lastPid {
+		return false
+	}
+	a, err1 := strconv.Atoi(n)
+	b, err2 := strconv.Atoi(lastN)
+	return err1 == nil && err2 == nil && a < b
+}
+
+func save(blockDir, live string, environ, user []string, base bool, seq string) (done bool, err error) {
 	lock, err := os.OpenFile(filepath.Join(blockDir, "env.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return false, err
@@ -51,6 +72,12 @@ func save(blockDir, live string, environ, user []string, base bool) (done bool, 
 	defer lock.Close()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return false, err
+	}
+	seqPath := filepath.Join(blockDir, "env.seq")
+	if seq != "" && !base {
+		if last, err := os.ReadFile(seqPath); err == nil && older(seq, strings.TrimSpace(string(last))) {
+			return true, nil
+		}
 	}
 	cur, unknown := Pick(environ, user)
 	if base {
@@ -74,7 +101,9 @@ func save(blockDir, live string, environ, user []string, base bool) (done bool, 
 		}
 		// The baseline first: once it is there, the list of applied names
 		// has done its work, and a crash in between repeats this step.
-		if err := write(filepath.Join(live, "env_base"), Encode(baseline)); err != nil {
+		// With the names whose value at this point is not one to save:
+		// such a value seen later is then nothing the pane did.
+		if err := write(filepath.Join(live, "env_base"), append(Encode(baseline), encodeOdd(unknown)...)); err != nil {
 			return false, err
 		}
 		_ = os.Remove(applied)
@@ -96,14 +125,30 @@ func save(blockDir, live string, environ, user []string, base bool) (done bool, 
 			changed[n] = ""
 		}
 	}
+	// Given a value in the pane that is not saved. It cannot be put back,
+	// and that has to be known at the restart.
+	lost := map[string]bool{}
+	wasOdd := map[string]bool{}
+	for _, n := range Odd(data) {
+		wasOdd[n] = true
+	}
+	for n := range unknown {
+		if !wasOdd[n] {
+			lost[n] = true
+		}
+	}
 	path := filepath.Join(live, "env")
-	if len(changed) == 0 {
+	if len(changed) == 0 && len(lost) == 0 {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return false, err
 		}
-		return true, nil
+	} else if err := write(path, append(Encode(changed), encodeOdd(lost)...)); err != nil {
+		return false, err
 	}
-	return true, write(path, Encode(changed))
+	if seq != "" {
+		_ = write(seqPath, []byte(seq+"\n"))
+	}
+	return true, nil
 }
 
 // Var is one variable to set in a restored pane.
@@ -140,6 +185,11 @@ func Restore(blockDir string, user []string, userKnown, activateVenv bool) (Rest
 		return res, nil
 	}
 	saved := Decode(data)
+	for _, n := range Odd(data) {
+		if _, has := saved[n]; !has {
+			res.Dropped = append(res.Dropped, n+" had a value that is not saved")
+		}
+	}
 	names := make([]string, 0, len(saved))
 	for n := range saved {
 		names = append(names, n)

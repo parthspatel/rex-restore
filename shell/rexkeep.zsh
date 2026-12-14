@@ -198,11 +198,15 @@ _rexkeep_setenv() {
 
 # At the first prompt: set the saved variables again where a startup file
 # has replaced them since the hook loaded. A value direnv has set for the
-# directory is left alone, but then the pane is not as it was, and neither
-# is it when a variable cannot be set: the saved command is not run by itself.
+# directory is left alone. That is the pane as it was when the saved value
+# is the one underneath. When it is not (the pane had set its own over
+# direnv's), or when a variable cannot be set, the pane is not as it was:
+# the saved command is not run by itself.
 _rexkeep_env_again() {
   emulate -L zsh
-  local pair name managed=
+  local pair name
+  local -a under
+  local -i asked=0
   for pair in $_rexkeep_env; do
     name=${pair%%=*}
     if [[ $pair == *=* ]]; then
@@ -210,10 +214,15 @@ _rexkeep_env_again() {
     else
       [[ -v $name ]] || continue
     fi
-    if [[ -n ${DIRENV_DIFF-} && -z $managed ]]; then
-      managed=" ${(j: :)${(f)"$("${REXKEEP_BIN:-rexkeep}" direnv-names 2>/dev/null)"}} "
+    # Something else is showing. If it is direnv's value, rexkeep says what
+    # is underneath it: NAME=value, or NAME alone for nothing.
+    if [[ -n ${DIRENV_DIFF-} ]] && (( ! asked )); then
+      asked=1
+      under=("${(@f)$("${REXKEEP_BIN:-rexkeep}" direnv-names 2>/dev/null)}")
     fi
-    if [[ $managed == *" $name "* ]]; then
+    # The saved value underneath direnv's: the pane as it was.
+    (( ${under[(Ie)$pair]} )) && continue
+    if (( ${under[(Ie)$name]} + ${under[(I)$name=*]} )); then
       typeset -g _rexkeep_envfail="direnv has set $name for this directory"
       continue
     fi
@@ -234,7 +243,8 @@ _rexkeep_replay() {
   lines=("${(@f)$("${REXKEEP_BIN:-rexkeep}" replay "$REX_BLOCK" 2>/dev/null)}") || return 1
   for line in $lines; do
     case $line in
-      cd$'\t'*)      builtin cd -q -- "${line#*$'\t'}" 2>/dev/null ;;
+      cd$'\t'*)      builtin cd -q -- "${line#*$'\t'}" 2>/dev/null ||
+                       typeset -g _rexkeep_envfail="its directory could not be entered" ;;
       prefill$'\t'*) typeset -g _rexkeep_cmd="${line#*$'\t'}" _rexkeep_run=0 ;;
       auto$'\t'*)    typeset -g _rexkeep_cmd="${line#*$'\t'}" _rexkeep_run=1 ;;
       attach$'\t'*)  typeset -g _rexkeep_cmd="${line#*$'\t'}" _rexkeep_run=attach ;;
@@ -333,12 +343,16 @@ _rexkeep_precmd() {
   # The capture also saves the variables this pane has set for itself
   # (rexkeep reads them from the environment it inherits). In a subshell, so
   # the user's $! and job table are left alone.
+  # Numbered, because the saves of two quick prompts may finish in either
+  # order, and the later prompt's must be the one that stays.
+  typeset -gi _rexkeep_seq
+  (( _rexkeep_seq++ ))
   if [[ -n ${_rexkeep_base-} ]]; then
     unset _rexkeep_base
     export REXKEEP_BASED=$REX_BLOCK
-    ( "${REXKEEP_BIN:-rexkeep}" snap --env-base "$REX_BLOCK" </dev/null &>/dev/null & )
+    ( "${REXKEEP_BIN:-rexkeep}" snap --env-base --seq "$$:$_rexkeep_seq" "$REX_BLOCK" </dev/null &>/dev/null & )
   else
-    ( "${REXKEEP_BIN:-rexkeep}" snap --env "$REX_BLOCK" </dev/null &>/dev/null & )
+    ( "${REXKEEP_BIN:-rexkeep}" snap --env --seq "$$:$_rexkeep_seq" "$REX_BLOCK" </dev/null &>/dev/null & )
   fi
 }
 add-zsh-hook preexec _rexkeep_preexec
