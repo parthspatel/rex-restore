@@ -646,7 +646,7 @@ func TestBareAddresses(t *testing.T) {
 		"ghcr.io/org/app:1.2@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef": true,
 		"app:1.2@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef":             true,
 		"./bin:/opt/homebrew/opt/python@3.12/bin":                                                     true,
-		"lib/x:/opt/homebrew/opt/openjdk@17/lib":                                                      true,
+		"lib/x:/opt/homebrew/opt/openjdk@17/lib":                                                      false, // a relative entry may as well be a user
 		"-cp .:/opt/homebrew/opt/openjdk@17/libexec/lib":                                              true,
 		// From the review of that: none of these is a list or an image.
 		"CORP.LOCAL/admin:Passw0rd@10.0.0.5":                   false,
@@ -658,6 +658,24 @@ func TestBareAddresses(t *testing.T) {
 		"admin:p@sha256:deadbeef@db.internal":                  false,
 		"app:1.2@sha256:deadbeef":                              false, // no digest; refused where it may be an address
 		"git@github.com:org/repo":                              true,
+		// From the last review: one rule, on the careful side.
+		"~alice:hunter2@db.internal":              false,
+		"~/.pgpass:admin:hunter2@db":              false,
+		"/etc/app.conf:admin:hunter2@db.internal": false,
+		"/alice:hunter2@host":                     false,
+		"./x:hunter2@host":                        false,
+		"CORP/alice:/Secr3t@db.internal":          false,
+		"alice@corp.com:hunter2@db.internal":      false,
+		"admin:pa,ss@host":                        false,
+		"admin:pa ss@host":                        false,
+		"bin:/opt/homebrew/opt/python@3.12/bin":   false, // refused where it may be an address
+		":/opt/homebrew/opt/python@3.12/lib":      true,
+		"~/bin:/opt/homebrew/opt/python@3.12/bin": true,
+		"user@host:/srv/data":                     true,
+		"alice@corp.com@cluster":                  true,
+		"\"ghcr.io/org/app:1.2@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef\"":                                                             true,
+		"ghcr.io/org/app:1.2@sha512:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef": true,
+		"ghcr.io/org/app:1.2@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef?x":                                                               true,
 	} {
 		if got := ValidValue(v); got != want {
 			t.Errorf("ValidValue(%q) = %v", v, got)

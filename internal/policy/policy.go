@@ -271,6 +271,9 @@ func parts(cmdline string) []string {
 	// For each open bracket, whether it stood inside a word without being
 	// a substitution: the braces of "logs/{app,db}/open", a glob qualifier.
 	var glued []bool
+	// For each open bracket, whether its word is an argument: a program
+	// stands before it in its command.
+	var argument []bool
 	value := false
 	line := []rune(cmdline)
 	for i, c := range line {
@@ -288,6 +291,7 @@ func parts(cmdline string) []string {
 		case c == '(' || c == '{':
 			subst = append(subst, i > 0 && line[i-1] == '$')
 			assign = append(assign, leadingAssignment(b.String()))
+			argument = append(argument, afterProgram(b.String()))
 			// A brace that opens a group has a blank after it; one that
 			// starts a word ("{app,db}/open") is an expansion.
 			glued = append(glued, i > 0 && !strings.ContainsRune(" \t\n\r;|&$(){}", line[i-1]) ||
@@ -297,8 +301,10 @@ func parts(cmdline string) []string {
 			was := len(subst) > 0 && subst[len(subst)-1]
 			own := len(assign) > 0 && assign[len(assign)-1]
 			inWord := len(glued) > 0 && glued[len(glued)-1]
+			arg := len(argument) > 0 && argument[len(argument)-1]
 			if len(subst) > 0 {
 				subst, assign, glued = subst[:len(subst)-1], assign[:len(assign)-1], glued[:len(glued)-1]
+				argument = argument[:len(argument)-1]
 			}
 			c = '\n'
 			if inWord && i+1 < len(line) && !strings.ContainsRune(" \t\n\r;|&)}", line[i+1]) {
@@ -312,10 +318,12 @@ func parts(cmdline string) []string {
 				// further substitutions in it count as anywhere else.
 				c = ' '
 				value = value || own && len(subst) == 0
-				// Where nothing stands before it in its command (the
-				// inner of "$(dirname $(pwd))/code" has just ended one),
-				// a word is put there: the rest is no program.
-				if text := b.String(); strings.TrimSpace(text[strings.LastIndexByte(text, '\n')+1:]) == "" {
+				// Where nothing stands before it in its command any more
+				// (the inner of "cd $(dirname $(pwd))/code" has just
+				// ended one), a word is put there: the rest of an
+				// argument is no program. Where the word is the program
+				// ("$(dirname $(which git))/git push"), the rest names it.
+				if text := b.String(); arg && strings.TrimSpace(text[strings.LastIndexByte(text, '\n')+1:]) == "" {
 					b.WriteString("_")
 				}
 			}
@@ -394,6 +402,25 @@ func lastCommand(cmdline string) string {
 		}
 	}
 	return strings.TrimSpace(line[start:])
+}
+
+// afterProgram reports whether the word that text ends in comes after a
+// program in its command: some word before it is no leader, wrapper, option
+// or assignment.
+func afterProgram(text string) bool {
+	if i := strings.LastIndexByte(text, '\n'); i >= 0 {
+		text = text[i+1:]
+	}
+	f := strings.Fields(text)
+	if len(f) > 0 && !strings.HasSuffix(text, " ") && !strings.HasSuffix(text, "\t") {
+		f = f[:len(f)-1] // the word the bracket stands in
+	}
+	for _, w := range f {
+		if _, wrapper := wrappers[filepath.Base(w)]; !(wrapper || leaders[w] || isAssignment(w) || strings.HasPrefix(w, "-")) {
+			return true
+		}
+	}
+	return false
 }
 
 // leadingAssignment reports whether the word that text ends in is an

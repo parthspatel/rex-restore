@@ -138,7 +138,7 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 			why = "nothing shows how long this command ran before Rex stopped; not started automatically"
 		case life < g.MinUptime:
 			led.Held = true
-			why = fmt.Sprintf("Rex stopped %d s after it started; not started automatically", int(life.Seconds()))
+			why = fmt.Sprintf("Rex stopped %d s into this command; not started automatically", int(life.Seconds()))
 		default:
 			led.Held = false
 		}

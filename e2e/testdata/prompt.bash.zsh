@@ -107,10 +107,12 @@ else
   [[ $(<$work/only) == 0 ]]; d=$?; stop
   check timeout $(( a != 0 && b == 0 && c != 0 && d == 0 )) "waits, then runs by itself"
 
-  start "" $auto; await $waiting; type x; collect 2.8; ran; a=$?; declined; c=$?
+  # Each step is waited for, not timed: on a busy machine a fixed wait is
+  # too short now and then.
+  start "" $auto; await $waiting; type x; await 'was running: echo RAN-' 20; collect 2.8; ran; a=$?; declined; c=$?
   [[ $out == *'was running: echo RAN-'* ]]; d=$?
-  type $'s\r'; collect 2.5; [[ $out != *RAN-42* && $out == *'xs: command not found'* ]]; b=$?
-  type $'\e[A\e[A\r'; collect 0.8; ran; e=$?; stop
+  type $'s\r'; await 'xs: command not found' 20; collect 0.5; [[ $out != *RAN-42* && $out == *'xs: command not found'* ]]; b=$?
+  type $'\e[A\e[A\r'; await $'RAN-42 end\r' 20; ran; e=$?; stop
   check letter $(( a != 0 && b == 0 && c == 0 && d == 0 && e == 0 )) "a letter cancels and starts a line of its own; the command is named and comes back with the Up arrow"
 
   # From a review: the saved command, put in the history at the cancel, is

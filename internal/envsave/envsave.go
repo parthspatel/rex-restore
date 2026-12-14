@@ -144,21 +144,7 @@ func Allowed(name string, user []string) bool {
 // characters (so it stays one line, and one word of a hook line), not longer
 // than MaxValue, and not an address with a password in it.
 func ValidValue(v string) bool {
-	if !validText(v) {
-		return false
-	}
-	// A value may be a list, or hold an address after other words: each
-	// element is looked at. With a scheme in front of one, the pattern for
-	// that form has decided.
-	for _, el := range strings.FieldsFunc(v, func(r rune) bool { return r == ' ' || r == '\t' || r == ',' || r == ';' }) {
-		if scheme.MatchString(el) {
-			continue
-		}
-		if hasBareUserinfo(el) {
-			return false
-		}
-	}
-	return true
+	return validText(v) && !bareAddress(v)
 }
 
 // ValidFor is ValidValue for the variable name. The built-in variables hold
@@ -198,32 +184,48 @@ var userinfo = regexp.MustCompile(`://[^/@\s]+@|://[^/@\s]*:[^@\s]*@`)
 // scheme is the beginning of an address that has one.
 var scheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
-// bareUserinfo is user:password@host without a scheme in front.
-// The user may be "DOMAIN/user".
-var bareUserinfo = regexp.MustCompile(`^(//+)?([^@\s:]*):([^@\s]+)@`)
+// digests are the "@sha256:..." of an image reference: an "@" and a colon
+// that are no part of an address.
+var digests = regexp.MustCompile(`@sha(256:[0-9a-f]{64}|512:[0-9a-f]{128})([^0-9A-Za-z]|$)`)
 
-var digest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+// colonThenAt is what user:password@host comes down to: a colon, and an "@"
+// somewhere after it.
+var colonThenAt = regexp.MustCompile(`:[^@]*@`)
 
-// hasBareUserinfo reports whether one element of a value reads as
-// user:password@host. Read as that too, but let through: a list of
-// directories ("/usr/bin:/opt/python@3/bin", "lib/x:/opt/jdk@17/lib") and
-// an image with its digest ("org/app:1.2@sha256:...").
-func hasBareUserinfo(el string) bool {
-	m := bareUserinfo.FindStringSubmatchIndex(el)
-	if m == nil {
-		return false
+// bareAddress reports whether v may hold user:password@host without a scheme
+// in front. It errs on that side: a value refused is not saved and is said to
+// be lost, a value let through is written to a file with its password.
+//
+// Anything with a colon and an "@" after it counts, wherever it stands and
+// whatever is between them, except what is plainly something else: an
+// element with a scheme (the pattern for that form has decided), a list of
+// directories ("/usr/bin:/opt/python@3/bin", every entry a path), and the
+// digest of an image ("org/app:1.2@sha256:...").
+func bareAddress(v string) bool {
+	v = digests.ReplaceAllString(v, "$2")
+	var rest []string
+	for _, el := range strings.FieldsFunc(v, func(r rune) bool { return r == ' ' || r == '\t' || r == ',' || r == ';' }) {
+		if !scheme.MatchString(el) && !directories(el) {
+			rest = append(rest, el)
+		}
 	}
-	user, pass, rest := el[m[4]:m[5]], el[m[6]:m[7]], el[m[1]:]
-	slashes := m[3] - m[2] // the "//" in front, if any
-	switch {
-	case digest.MatchString(rest):
-		return false
-	case slashes > 0:
-		return true
-	case strings.HasPrefix(user, "/") || strings.HasPrefix(user, "./") || strings.HasPrefix(user, "../") || strings.HasPrefix(user, "~"):
-		return false // the first of a list of directories
-	case strings.HasPrefix(pass, "/") && (user == "." || user == ".." || strings.Contains(user, "/")):
-		return false // a relative directory, then an absolute one
+	// Joined again: a password may hold a blank, a comma or a semicolon.
+	return colonThenAt.MatchString(strings.Join(rest, " "))
+}
+
+// directories reports whether el is a list of directories: every entry
+// between its colons is empty, ".", "..", or begins with "/", "./", "../"
+// or "~/". ("//host" begins no directory.)
+func directories(el string) bool {
+	for _, d := range strings.Split(el, ":") {
+		switch {
+		case d == "" || d == "." || d == ".." || d == "~":
+		case strings.HasPrefix(d, "//"):
+			return false
+		case strings.HasPrefix(d, "/") || strings.HasPrefix(d, "./") || strings.HasPrefix(d, "../") || strings.HasPrefix(d, "~/"):
+		default:
+			return false
+		}
 	}
 	return true
 }

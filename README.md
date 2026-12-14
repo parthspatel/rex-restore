@@ -55,7 +55,9 @@ an rc file that `install` created, if nothing else is in it); `--purge` also del
 Panes pick the hook up when their shell next starts. Check the setup with `rex-restore doctor`.
 
 The project was called rexkeep before its first release. Nothing is read from that name: not
-`REXKEEP_*` variables, not `~/.config/rexkeep`, not state saved under it.
+`REXKEEP_*` variables, not `~/.config/rexkeep`, not state saved under it. If a build with the old
+name was ever installed, run its `rexkeep uninstall` first: `rex-restore install` does not see
+what that one added.
 
 ## What happens to a running command
 

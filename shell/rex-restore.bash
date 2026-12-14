@@ -482,9 +482,18 @@ _rex_restore_fill() {
     trap 'run=0' INT
     # One row, whatever the command's length: the line is cleared as one
     # row afterwards, and a second row would stay behind.
-    local room=$(( ${COLUMNS:-80} - 40 )) shown=$cmd
-    [ "$room" -ge 8 ] || room=8
-    [ "${#shown}" -le "$room" ] || shown="${shown:0:room-3}..."
+    # Where there is no room for a useful piece of it, the command is left
+    # out: it is in the line itself a moment later. Characters two columns
+    # wide, and tabs, take more room than they count for.
+    local room=${COLUMNS:-80} shown=$cmd
+    case $room in ''|*[!0-9]*) room=80 ;; esac
+    room=$((room - 40))
+    case $shown in *[!\ -~]*) room=$((room / 2)) shown=${shown//$'\t'/ } ;; esac
+    if [ "$room" -lt 8 ]; then
+      shown=
+    elif [ "${#shown}" -gt "$room" ]; then
+      shown="${shown:0:room-3}..."
+    fi
     printf '\r\033[K\033[2mrex-restore: in %s s, any key cancels:\033[0m %s' "$wait" "$shown" >/dev/tty
     if IFS= read -r -s -d '' -n 1 -t "$wait" key </dev/tty; then
       run=0

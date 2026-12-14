@@ -334,8 +334,24 @@ narrowed too far: a domain with a dot, a password that starts with a slash and a
 that is no digest are refused again, while directory lists and images with a full digest
 pass. The late-note rule was taken back to the cautious side (below).
 
+After the rename, a review of the last two commits (15 findings, 13 confirmed). The check that
+keeps `user:password@host` out of the saved environment had been patched three times, too
+strict and too loose in turn; it is now one rule on the careful side: a colon with an `@`
+anywhere after it is refused, except in an element with a scheme, a list of directories whose
+every entry is a path, and the digest of an image. A list with a bare relative entry
+(`bin:/opt/python@3.12/bin`) is refused with it, and said to be lost. Also fixed: the rest of a
+word after a nested substitution is still the program where that word is the program
+(`$(dirname $(which git))/git push`); the bash countdown leaves the command out where the pane
+is too narrow, and allows for wide characters; the hold message names the command again.
+
 Left as they are, known:
 
+- For state that names no run, a note written in time by another server on the same state
+  directory can vouch for a command's life (and so start it). Sharing one state directory
+  between two servers is not supported; give each its own `REXRESTORE_STATE_DIR`.
+- A pane's own end stamp is believed up to the next server's start where the daemon left no
+  note: a program that ignored the hangup and ended a minute later looks like a server that
+  lived that long.
 - A note of another run that began after the command started cuts the pane's end stamp at
   that start, also when the state names its run. With two servers on one state directory
   that holds a command that did live long (one Enter, at each restart for which the other

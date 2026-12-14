@@ -428,8 +428,14 @@ func TestNeverInsideScripts(t *testing.T) {
 		`cd $(dirname $(pwd))/code && npm run dev`:                     Prefill,
 		`tail -f $(dirname $(pwd))/logs/open`:                          Prefill,
 		`tail -f ${LOG:-${HOME}}/open`:                                 Prefill,
-		`echo $(echo $(git push))/x; sleep 5`:                          None,
-		`env -u FOO -S "git push"`:                                     None,
+		// ... but where that word is the program, the rest names it.
+		`$(dirname $(which git))/git push origin main`:                   None,
+		`cd app && $(dirname $(which git))/git push`:                     None,
+		`sudo $(dirname $(which nixos-rebuild))/rm -rf build`:            None,
+		`$(dirname $(which claude))/claude --resume`:                     Resume,
+		`docker run -v $(dirname $(pwd))/code:/code node:20 npm run dev`: Prefill,
+		`echo $(echo $(git push))/x; sleep 5`:                            None,
+		`env -u FOO -S "git push"`:                                       None,
 		// From the last review: quotes and further substitutions in the
 		// rest of such a word, and a ")" that closes no substitution.
 		`cd ${HOME}"/My Projects/app" && git push && npm run dev`: None,
