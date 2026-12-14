@@ -181,49 +181,49 @@ func validText(v string) bool {
 // said so.
 var userinfo = regexp.MustCompile(`://[^/@\s]+@|://[^/@\s]*:[^@\s]*@`)
 
-// scheme is the beginning of an address that has one.
-var scheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
-
-// digests are the "@sha256:..." of an image reference: an "@" and a colon
-// that are no part of an address.
-var digests = regexp.MustCompile(`@sha(256:[0-9a-f]{64}|512:[0-9a-f]{128})([^0-9A-Za-z]|$)`)
+// digests are the "@sha256:..." that ends an image reference: an "@" and a
+// colon that are no part of an address.
+var digests = regexp.MustCompile(`@sha(256:[0-9a-f]{64}|512:[0-9a-f]{128})(["' \t,;]|$)`)
 
 // colonThenAt is what user:password@host comes down to: a colon, and an "@"
 // somewhere after it.
 var colonThenAt = regexp.MustCompile(`:[^@]*@`)
 
-// bareAddress reports whether v may hold user:password@host without a scheme
-// in front. It errs on that side: a value refused is not saved and is said to
-// be lost, a value let through is written to a file with its password.
+// bareAddress reports whether v may hold user:password@host. It errs on
+// that side: a value refused is not saved and is said to be lost, a value
+// let through is written to a file with its password.
 //
-// Anything with a colon and an "@" after it counts, wherever it stands and
-// whatever is between them, except what is plainly something else: an
-// element with a scheme (the pattern for that form has decided), a list of
-// directories ("/usr/bin:/opt/python@3/bin", every entry a path), and the
-// digest of an image ("org/app:1.2@sha256:...").
+// A colon with an "@" anywhere after it counts, whatever stands between and
+// around them: a password may hold blanks, commas, slashes, and the value
+// may hold more than the address. Two things are let through: a value that
+// is a list of directories and nothing else ("/usr/bin:/opt/python@3/bin"),
+// and the digest that ends an image reference ("org/app:1.2@sha256:...").
+// That refuses some harmless values too: a URL with an "@" in its path,
+// two "user@host:path" in one value.
 func bareAddress(v string) bool {
-	v = digests.ReplaceAllString(v, "$2")
-	var rest []string
-	for _, el := range strings.FieldsFunc(v, func(r rune) bool { return r == ' ' || r == '\t' || r == ',' || r == ';' }) {
-		if !scheme.MatchString(el) && !directories(el) {
-			rest = append(rest, el)
-		}
+	if directories(v) {
+		return false
 	}
-	// Joined again: a password may hold a blank, a comma or a semicolon.
-	return colonThenAt.MatchString(strings.Join(rest, " "))
+	return colonThenAt.MatchString(digests.ReplaceAllString(v, "$2"))
 }
 
-// directories reports whether el is a list of directories: every entry
-// between its colons is empty, ".", "..", or begins with "/", "./", "../"
-// or "~/". ("//host" begins no directory.)
-func directories(el string) bool {
-	for _, d := range strings.Split(el, ":") {
+// directories reports whether v is a list of directories: every entry
+// between its colons is empty, ".", "..", "~", or begins with "/", "./",
+// "../" or "~/" ("//host" begins no directory), and an entry with an "@"
+// goes on after it as a path does ("/opt/python@3/bin"; "/pw@host" ends as
+// an address does).
+func directories(v string) bool {
+	for _, d := range strings.Split(v, ":") {
 		switch {
 		case d == "" || d == "." || d == ".." || d == "~":
+			continue
 		case strings.HasPrefix(d, "//"):
 			return false
 		case strings.HasPrefix(d, "/") || strings.HasPrefix(d, "./") || strings.HasPrefix(d, "../") || strings.HasPrefix(d, "~/"):
 		default:
+			return false
+		}
+		if at := strings.LastIndexByte(d, '@'); at >= 0 && !strings.Contains(d[at:], "/") {
 			return false
 		}
 	}

@@ -269,7 +269,7 @@ func TestAnOlderPromptDoesNotWriteLast(t *testing.T) {
 func TestValuesWithSomethingBeforeTheHost(t *testing.T) {
 	for v, want := range map[string]bool{
 		"http://corp:3128":               true,
-		"https://host/path@x":            true,
+		"https://host/path@x":            false, // refused: it may be an address
 		"redis://:s3cret@cache:6379/0":   false,
 		"https://ghp_xxx@github.com/o/r": false,
 		"http://me:pw@other:3128":        false,
@@ -628,10 +628,10 @@ func TestBareAddresses(t *testing.T) {
 		"user:pa/ss@host":   false,
 		":pw@host":          false,
 		"//u:p@host/share":  false,
-		"https://host/p@x":  true,
+		"https://host/p@x":  false, // an "@" after a colon: refused where it may be an address
 		"host:8080":         true,
 		"a:b:c":             true,
-		"/k/a@x:/k/b":       true,
+		"/k/a@x:/k/b":       true,  // no "@" comes after the colon
 		"system:admin@prod": false, // could be either; refused where it may be an address
 		// From the last review: an address further on is not a scheme in front.
 		"admin:hunter2@db.internal:5432/app?sslrootcert=file:///etc/ca.pem": false,
@@ -647,7 +647,7 @@ func TestBareAddresses(t *testing.T) {
 		"app:1.2@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef":             true,
 		"./bin:/opt/homebrew/opt/python@3.12/bin":                                                     true,
 		"lib/x:/opt/homebrew/opt/openjdk@17/lib":                                                      false, // a relative entry may as well be a user
-		"-cp .:/opt/homebrew/opt/openjdk@17/libexec/lib":                                              true,
+		"-cp .:/opt/homebrew/opt/openjdk@17/libexec/lib":                                              false, // not a list of directories and nothing else
 		// From the review of that: none of these is a list or an image.
 		"CORP.LOCAL/admin:Passw0rd@10.0.0.5":                   false,
 		"corp.example.com/svc:hunter2@dc01":                    false,
@@ -658,6 +658,20 @@ func TestBareAddresses(t *testing.T) {
 		"admin:p@sha256:deadbeef@db.internal":                  false,
 		"app:1.2@sha256:deadbeef":                              false, // no digest; refused where it may be an address
 		"git@github.com:org/repo":                              true,
+		// From the review of that rule: nothing is taken out of the value
+		// before it is looked at.
+		"admin:pa,/ss@db.internal":                     false,
+		"admin:pa /ss@db.internal":                     false,
+		"-u admin:pw -h /x@db":                         false,
+		"postgres://admin:my pass@db.internal/app":     false,
+		"admin:x,a://b/c@db.internal":                  false,
+		"http://proxy.corp/|admin:hunter2@db.internal": false,
+		"file:///admin:hunter2@db.internal":            false,
+		":/Secr3t@redis.internal":                      false,
+		"/svc:/Secr3t@db.internal":                     false,
+		"admin:hunter2@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef.db.internal": false,
+		"/Users/me/Library/Application Support/x/bin:/opt/homebrew/opt/openssl@3/lib":                       true,
+		"https://example.com/a/b?x=1": true,
 		// From the last review: one rule, on the careful side.
 		"~alice:hunter2@db.internal":              false,
 		"~/.pgpass:admin:hunter2@db":              false,
@@ -675,7 +689,7 @@ func TestBareAddresses(t *testing.T) {
 		"alice@corp.com@cluster":                  true,
 		"\"ghcr.io/org/app:1.2@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef\"":                                                             true,
 		"ghcr.io/org/app:1.2@sha512:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef": true,
-		"ghcr.io/org/app:1.2@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef?x":                                                               true,
+		"ghcr.io/org/app:1.2@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef?x":                                                               false,
 	} {
 		if got := ValidValue(v); got != want {
 			t.Errorf("ValidValue(%q) = %v", v, got)

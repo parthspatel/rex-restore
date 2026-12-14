@@ -344,6 +344,19 @@ word after a nested substitution is still the program where that word is the pro
 (`$(dirname $(which git))/git push`); the bash countdown leaves the command out where the pane
 is too narrow, and allows for wide characters; the hold message names the command again.
 
+One more review, of that commit (12 findings, 11 confirmed), found eight ways around or past
+the address rule, all from what it let through: elements were dropped before the look, so a
+password with a comma or a blank hid behind a path-like piece or a scheme. Nothing is taken
+out now. A value that is a list of directories and nothing else passes (an entry with an `@`
+has to go on as a path does, `/opt/python@3/bin`), a digest that ends an image reference
+passes, and any other colon with an `@` after it is refused: also a URL with an `@` in its
+path, a value with two `user@host:path`, and a directory list behind an option
+(`-cp .:/opt/openjdk@17/lib`). Those are said to be lost; the user sets them again. Also
+fixed: an argument that begins with a nested substitution is no program, in quotes
+(`tail -f "$(dirname $(pwd))/code"`) and after an earlier bracket on the line
+(`tail -f $(pwd) $(dirname $(pwd))/open x`); the bash countdown asks for plain ASCII in the C
+locale, where a range does not follow the locale's order.
+
 Left as they are, known:
 
 - For state that names no run, a note written in time by another server on the same state

@@ -425,6 +425,13 @@ _rex_restore_unbind() {
   bind -r '\e[7577;1~' 2>/dev/null
   bind -r '\e[7577;2~' 2>/dev/null
 }
+# Whether $1 is printable ASCII only. Asked in the C locale: elsewhere a
+# range such as " -~" may follow the locale's order and leave letters out.
+_rex_restore_plain() {
+  local LC_ALL=C
+  case $1 in *[!\ -~]*) return 1 ;; esac
+  return 0
+}
 _rex_restore_say() { printf '\r\033[K\033[2mrex-restore: %s\033[0m\n' "$1" >/dev/tty; }
 _rex_restore_fill() {
   [ -n "$_rex_restore_asked" ] || return 0
@@ -488,7 +495,7 @@ _rex_restore_fill() {
     local room=${COLUMNS:-80} shown=$cmd
     case $room in ''|*[!0-9]*) room=80 ;; esac
     room=$((room - 40))
-    case $shown in *[!\ -~]*) room=$((room / 2)) shown=${shown//$'\t'/ } ;; esac
+    _rex_restore_plain "$shown" || { room=$((room / 2)); shown=${shown//$'\t'/ }; }
     if [ "$room" -lt 8 ]; then
       shown=
     elif [ "${#shown}" -gt "$room" ]; then

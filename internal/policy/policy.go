@@ -274,6 +274,9 @@ func parts(cmdline string) []string {
 	// For each open bracket, whether its word is an argument: a program
 	// stands before it in its command.
 	var argument []bool
+	// Where the current command began in b: after the last real separator.
+	// The breaks that brackets write end no command of the line.
+	hard := 0
 	value := false
 	line := []rune(cmdline)
 	for i, c := range line {
@@ -291,7 +294,7 @@ func parts(cmdline string) []string {
 		case c == '(' || c == '{':
 			subst = append(subst, i > 0 && line[i-1] == '$')
 			assign = append(assign, leadingAssignment(b.String()))
-			argument = append(argument, afterProgram(b.String()))
+			argument = append(argument, afterProgram(b.String()[hard:]))
 			// A brace that opens a group has a blank after it; one that
 			// starts a word ("{app,db}/open") is an expansion.
 			glued = append(glued, i > 0 && !strings.ContainsRune(" \t\n\r;|&$(){}", line[i-1]) ||
@@ -331,9 +334,11 @@ func parts(cmdline string) []string {
 			// The assignment's value ends here; a command follows.
 			value = false
 			c = '\n'
+			hard = b.Len() + 1
 		case strings.ContainsRune(";|&\n", c):
 			value = false
 			c = '\n'
+			hard = b.Len() + 1
 		}
 		b.WriteRune(c)
 	}
@@ -406,15 +411,19 @@ func lastCommand(cmdline string) string {
 
 // afterProgram reports whether the word that text ends in comes after a
 // program in its command: some word before it is no leader, wrapper, option
-// or assignment.
+// or assignment. text is the command so far, with what earlier brackets in
+// it held.
 func afterProgram(text string) bool {
-	if i := strings.LastIndexByte(text, '\n'); i >= 0 {
-		text = text[i+1:]
-	}
 	f := strings.Fields(text)
-	if len(f) > 0 && !strings.HasSuffix(text, " ") && !strings.HasSuffix(text, "\t") {
+	if len(f) > 0 && !strings.HasSuffix(text, " ") && !strings.HasSuffix(text, "\t") && !strings.HasSuffix(text, "\n") {
 		f = f[:len(f)-1] // the word the bracket stands in
 	}
+	return programIn(f)
+}
+
+// programIn reports whether one of the words is a program: no leader,
+// wrapper, option or assignment.
+func programIn(f []string) bool {
 	for _, w := range f {
 		if _, wrapper := wrappers[filepath.Base(w)]; !(wrapper || leaders[w] || isAssignment(w) || strings.HasPrefix(w, "-")) {
 			return true
@@ -769,7 +778,15 @@ func scripts(part string) []string {
 			evals = !sure // an "eval" further on is an argument of this one
 		}
 		if strings.Contains(w, "$(") || strings.Contains(w, "`") {
-			out = append(out, substitutions(w))
+			// Looked at as a line of its own. Where the word is an
+			// argument, a word is put before it, so that what is left of
+			// it after a substitution ("$(dirname $(pwd))/code") is not
+			// taken for a program.
+			inner := substitutions(w)
+			if programIn(f[:i]) {
+				inner = "_ " + inner
+			}
+			out = append(out, inner)
 		}
 		// "SHELL=/bin/bash" names no shell that runs here.
 		if isAssignment(w) {
