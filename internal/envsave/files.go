@@ -16,6 +16,7 @@ import (
 //	live/env_base  the allowed variables at the shell's first prompt
 //	live/env       the allowed variables whose value differs from the baseline
 //	live/env_over  those of them that were showing over a value of direnv's
+//	live/env_base_over  names showing over a value of direnv's at that first prompt
 //	env_applied    names a restore gave the shell before that first prompt
 //	env.seq        which prompt's save was written last
 //
@@ -95,8 +96,18 @@ func save(blockDir, live string, environ, user []string, base bool, seq string) 
 		for n := range unknown {
 			odd[n], marks[n] = true, p.marks[n]
 		}
+		// What shows over direnv's value before the pane has done anything
+		// is a startup file's doing (one that loads direnv early and sets
+		// the variable later), unless rexkeep has just put it back.
+		startOver := map[string]bool{}
+		for n := range p.over {
+			startOver[n] = true
+		}
 		applied := filepath.Join(blockDir, "env_applied")
 		if data, err := os.ReadFile(applied); err == nil {
+			for _, n := range strings.Fields(string(data)) {
+				delete(startOver, n)
+			}
 			old, oldOdd := map[string]string{}, map[string]string{}
 			if b, err := os.ReadFile(filepath.Join(blockDir, "restored", "env_base")); err == nil {
 				old, oldOdd = Decode(b), oddMarks(b)
@@ -123,6 +134,9 @@ func save(blockDir, live string, environ, user []string, base bool, seq string) 
 		// With the names whose value at this point is not one to save:
 		// such a value seen later is then nothing the pane did.
 		if err := write(filepath.Join(live, "env_base"), append(Encode(baseline), encodeMarked(odd, marks)...)); err != nil {
+			return false, err
+		}
+		if err := write(filepath.Join(live, "env_base_over"), encodeOdd(startOver)); err != nil {
 			return false, err
 		}
 		_ = os.Remove(applied)
@@ -174,10 +188,25 @@ func save(blockDir, live string, environ, user []string, base bool, seq string) 
 	// Before env, which is what a reader looks for first.
 	// What the pane set over direnv's value is the pane's doing whatever
 	// the baseline says: after a restart direnv's value would show.
+	//
+	// Except what showed over direnv's at the baseline already and has not
+	// changed since: that is a startup file's doing, and comes back with
+	// the startup file, as whatever it says then.
+	startOver := map[string]bool{}
+	if b, err := os.ReadFile(filepath.Join(live, "env_base_over")); err == nil {
+		for _, n := range strings.Fields(string(b)) {
+			startOver[n] = true
+		}
+	}
 	over := map[string]bool{}
 	for n := range p.over {
 		if !Allowed(n, user) {
 			continue
+		}
+		if was, had := baseline[n]; startOver[n] && !unknown[n] {
+			if now, has := cur[n]; has == had && now == was {
+				continue
+			}
 		}
 		if unknown[n] {
 			lost[n] = true // not one to save, and direnv's would show instead

@@ -135,7 +135,7 @@ between the two as well, `sudo -E kubefwd …`) while plain `kubefwd` still runs
 careful than the program's own rule: `auto sudo` does not bring back `sudo rm …` or
 `sudo claude`. A rule that names the wrapper alone says nothing about the program behind it
 either: to have `sudo kubefwd …` run by itself, write `auto sudo kubefwd`. `none` rules are
-also looked for inside `sh -c '…'`, `eval`, `env -S`, `$(…)` and backticks, three scripts deep;
+also looked for inside `sh -c '…'` (and `--command`), `eval`, `env -S`, `$(…)` and backticks, three scripts deep;
 a line with more inside it than that is not offered again. Text after a `#` word on a rule's line is
 a comment.
 

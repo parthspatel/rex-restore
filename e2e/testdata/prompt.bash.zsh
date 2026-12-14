@@ -215,6 +215,26 @@ else
   await 'P> '; collect 1.5; [[ $out == *$'RAN-42 end prod.\r'* ]]; a=$?; stop
   check direnv-late $(( a == 0 )) "a value set over direnv's is put back also when direnv's hook runs after rexkeep's"
 
+  # direnv's exports are evaluated where its hook is called from. Names an
+  # .envrc may well use must not land on locals of rexkeep's prompt function.
+  saved=$'env\tAWS_PROFILE=prod\nover\tAWS_PROFILE\nauto\techo RAN-$((40+2)) end $AWS_PROFILE $name $st $pair.'
+  start 0 $saved '_direnv_hook() { [ -n "$DIRENV_DIFF" ] || export DIRENV_DIFF=x AWS_PROFILE=proj name=myproj st=kept pair=two; }; PROMPT_COMMAND=_direnv_hook'
+  await 'P> '; collect 1.5; [[ $out == *$'RAN-42 end prod myproj kept two.\r'* ]]; a=$?; stop
+  check direnv-locals $(( a == 0 )) "what direnv exports from inside rexkeep's prompt function stays exported"
+
+  # An environment the pane had activated over direnv's goes over it again.
+  mkdir -p $work/venv/bin
+  print -r -- "export VIRTUAL_ENV=$work/venv" > $work/venv/bin/activate
+  saved=$'venv\t'$work$'/venv\nauto\techo RAN-$((40+2)) end ${VIRTUAL_ENV##*/}.'
+  start 0 $saved '_direnv_hook() { [ -n "$DIRENV_DIFF" ] || export DIRENV_DIFF=x VIRTUAL_ENV=/direnv/python; }; PROMPT_COMMAND=_direnv_hook'
+  await 'P> '; collect 1.5; [[ $out == *$'RAN-42 end venv.\r'* ]]; a=$?; stop
+  check venv-over-direnv $(( a == 0 )) "a Python environment activated over direnv's is activated after direnv has run"
+
+  saved=$'venv\t'$work$'/gone\nauto\techo RAN-$((40+2)) end'
+  start 0 $saved; await 'P> '; collect 1.5; ran; a=$?
+  [[ $out == *'not started automatically: the Python environment'* ]]; b=$?; stop
+  check venv-lost $(( a != 0 && b == 0 )) "an environment that cannot be activated keeps the command from running"
+
   start 0 $'cd\t/nonexistent/rk\nauto\techo RAN-$((40+2)) end'; await 'P> '; collect 1.5; ran; a=$?
   [[ $out == *'not started automatically: its directory could not be entered'* ]]; b=$?; stop
   check no-directory $(( a != 0 && b == 0 )) "a directory that cannot be entered keeps the command from running"
@@ -236,6 +256,12 @@ run ' cat -u'; a=$REPLY; finish
 [[ -z $a ]]; check record-space $(( $? == 0 )) "a line kept out of the history is not recorded, nor the line before it ($a)"
 run 'cat | cat'; a=$REPLY; finish
 [[ $a == 'cat | cat' ]]; check record-pipe $(( $? == 0 )) "a pipeline is recorded whole ($a)"
+if (( major >= 4 )); then
+  # The second time the history skips the line: what runs has to tell.
+  run 'cat |& cat'; finish
+  run 'cat |& cat'; a=$REPLY; finish
+  [[ $a == 'cat |& cat' ]]; check record-pipe-both $(( $? == 0 )) "a repeated pipeline of both outputs is recorded ($a)"
+fi
 if (( major >= 4 )); then
   run 'k -u'; a=$REPLY; finish
   [[ $a == $'k -u\ncat -u' ]]; check record-alias $(( $? == 0 )) "an alias is recorded as typed and as it expands (${(qqqq)a})"

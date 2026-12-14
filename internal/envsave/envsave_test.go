@@ -655,3 +655,33 @@ func TestBareAddresses(t *testing.T) {
 		t.Errorf("Pick: %v %v", own, unknown)
 	}
 }
+
+// From a review: a startup file that loads direnv early and exports a
+// variable later shows its value over direnv's before the pane has done
+// anything. That is not the pane's doing, and is not pinned: when the
+// startup file changes, its new value shows.
+func TestOverDirenvAtTheBaselineIsNotThePanes(t *testing.T) {
+	diff := "DIRENV_DIFF=" + direnvDiff(t, map[string]string{}, map[string]string{"AWS_PROFILE": "prod"})
+	dir := t.TempDir()
+	Save(dir, []string{"AWS_PROFILE=dev", diff}, nil, true, "")
+	Save(dir, []string{"AWS_PROFILE=dev", diff}, nil, false, "")
+	if got, has := env(t, dir, "live", "env")["AWS_PROFILE"]; has {
+		t.Errorf("a startup file's value over direnv's was saved as the pane's: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "live", "env_over")); err == nil {
+		t.Error("and listed as set over direnv's")
+	}
+	// Changed in the pane after that, it is the pane's.
+	Save(dir, []string{"AWS_PROFILE=stage", diff}, nil, false, "")
+	if got := env(t, dir, "live", "env")["AWS_PROFILE"]; got != "stage" {
+		t.Errorf("the pane's own value over direnv's: saved %q", got)
+	}
+	// Put back by rexkeep at a restart, the value is the pane's still.
+	os.Rename(filepath.Join(dir, "live"), filepath.Join(dir, "restored"))
+	os.WriteFile(filepath.Join(dir, "env_applied"), []byte("AWS_PROFILE\n"), 0o600)
+	Save(dir, []string{"AWS_PROFILE=stage", diff}, nil, true, "")
+	Save(dir, []string{"AWS_PROFILE=stage", diff}, nil, false, "")
+	if got := env(t, dir, "live", "env")["AWS_PROFILE"]; got != "stage" {
+		t.Errorf("after a restart: saved %q", got)
+	}
+}

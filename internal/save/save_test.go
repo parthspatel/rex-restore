@@ -87,3 +87,23 @@ func TestBlockRejectsBadID(t *testing.T) {
 		t.Error("a block ID with a path in it was accepted")
 	}
 }
+
+// The run is noted beside state that exists, and never brings a directory
+// back that a later start has moved away.
+func TestNoteRunNeverCreatesState(t *testing.T) {
+	root := t.TempDir()
+	if err := NoteRun(root, block, "run-1"); err == nil {
+		t.Error("noted a run for a pane without saved state")
+	}
+	dir := filepath.Dir(filepath.Dir(live(root, "x")))
+	if _, err := os.Stat(filepath.Join(dir, "live")); err == nil {
+		t.Fatal("live/ was created")
+	}
+	os.MkdirAll(filepath.Join(dir, "live"), 0o700)
+	if err := NoteRun(root, block, "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "live", "run")); string(got) != "run-1\n" {
+		t.Errorf("live/run = %q", got)
+	}
+}

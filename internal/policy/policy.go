@@ -264,6 +264,11 @@ func parts(cmdline string) []string {
 	escaped := false
 	// For each open bracket, whether it began a substitution: "$(" or "${".
 	var subst []bool
+	// For each open bracket, whether the word it stands in is a leading
+	// assignment: "PATH=$(pwd)/bin:$PATH git push". The command comes
+	// after that word, and value is set while the rest of it goes by.
+	var assign []bool
+	value := false
 	line := []rune(cmdline)
 	for i, c := range line {
 		switch {
@@ -279,11 +284,13 @@ func parts(cmdline string) []string {
 			quote = c
 		case c == '(' || c == '{':
 			subst = append(subst, i > 0 && line[i-1] == '$')
+			assign = append(assign, leadingAssignment(b.String()))
 			c = '\n'
 		case c == ')' || c == '}':
 			was := len(subst) > 0 && subst[len(subst)-1]
+			own := len(assign) > 0 && assign[len(assign)-1]
 			if len(subst) > 0 {
-				subst = subst[:len(subst)-1]
+				subst, assign = subst[:len(subst)-1], assign[:len(assign)-1]
 			}
 			c = '\n'
 			if was && i+1 < len(line) && !strings.ContainsRune(" \t\n\r;|&)}", line[i+1]) {
@@ -292,8 +299,14 @@ func parts(cmdline string) []string {
 				// left with the words before it; quotes, separators and
 				// further substitutions in it count as anywhere else.
 				c = ' '
+				value = value || own && len(subst) == 0
 			}
+		case value && len(subst) == 0 && (c == ' ' || c == '\t'):
+			// The assignment's value ends here; a command follows.
+			value = false
+			c = '\n'
 		case strings.ContainsRune(";|&\n", c):
+			value = false
 			c = '\n'
 		}
 		b.WriteRune(c)
@@ -354,6 +367,25 @@ func lastCommand(cmdline string) string {
 		}
 	}
 	return strings.TrimSpace(line[start:])
+}
+
+// leadingAssignment reports whether the word that text ends in is an
+// assignment standing where a command's leading assignments do: at the start
+// of a command, or after other assignments.
+func leadingAssignment(text string) bool {
+	if i := strings.LastIndexByte(text, '\n'); i >= 0 {
+		text = text[i+1:]
+	}
+	f := strings.Fields(text)
+	if len(f) == 0 || strings.HasSuffix(text, " ") || strings.HasSuffix(text, "\t") {
+		return false
+	}
+	for _, w := range f {
+		if !isAssignment(w) {
+			return false
+		}
+	}
+	return true
 }
 
 func isAssignment(w string) bool {
@@ -514,6 +546,16 @@ func rawWords(command string) []string {
 // scriptShells run the word after -c as a command line.
 var scriptShells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true, "su": true}
 
+// longScript is the script of a "--command=script" option, or empty.
+func longScript(w string) string {
+	for _, opt := range []string{"--command=", "--session-command=", "--init-command="} {
+		if strings.HasPrefix(w, opt) {
+			return strings.TrimPrefix(w, opt)
+		}
+	}
+	return ""
+}
+
 // substitutions rewrites the backticks of a word as "$(" and ")", which
 // parts splits off as commands.
 func substitutions(w string) string {
@@ -545,9 +587,24 @@ func scripts(part string) []string {
 	}
 	f := fields(part)
 	shell, env := false, false
+	// "eval" is one where it is the program, not where it is an argument
+	// ("grep eval notes"). Where the program is not known for certain, any
+	// word may be it.
+	prog, sure := words(part)
+	evals := !sure || len(prog) > 0 && filepath.Base(prog[0]) == "eval"
 	for i, w := range f {
 		base := filepath.Base(w)
 		switch {
+		case shell && (w == "--command" || w == "--session-command" || w == "--init-command"):
+			// su and fish spell -c out. As with -c, every later word
+			// that is not an option is looked at.
+			for _, next := range f[i+1:] {
+				if !strings.HasPrefix(next, "-") {
+					out = append(out, next)
+				}
+			}
+		case shell && longScript(w) != "":
+			out = append(out, longScript(w))
 		case shell && strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "c"):
 			// -c, or letters with it: -lc, -ce. The script is the next
 			// word that is neither an option nor the value of one
@@ -558,15 +615,28 @@ func scripts(part string) []string {
 					out = append(out, next)
 				}
 			}
-		case env && (w == "-S" || w == "--split-string") && i+1 < len(f):
+		case env && w == "--split-string" && i+1 < len(f):
 			out = append(out, f[i+1])
 		case env && strings.HasPrefix(w, "--split-string="):
 			out = append(out, strings.TrimPrefix(w, "--split-string="))
-		case env && strings.HasPrefix(w, "-S") && len(w) > 2:
-			out = append(out, w[2:])
-		case base == "eval" && i+1 < len(f):
+		case env && strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "S"):
+			// -Sscript, or -S at the end of a bundle ("env -iS 'a b'"),
+			// or in the middle of one.
+			if rest := w[strings.IndexByte(w, 'S')+1:]; rest != "" {
+				out = append(out, rest)
+			} else if i+1 < len(f) {
+				out = append(out, f[i+1])
+			}
+		case evals && base == "eval" && i+1 < len(f):
 			// Its words, joined, are a command line.
-			out = append(out, strings.Join(f[i+1:], " "))
+			rest := f[i+1:]
+			if rest[0] == "--" {
+				rest = rest[1:]
+			}
+			if len(rest) > 0 {
+				out = append(out, strings.Join(rest, " "))
+			}
+			evals = !sure // an "eval" further on is an argument of this one
 		}
 		if strings.Contains(w, "$(") || strings.Contains(w, "`") {
 			out = append(out, substitutions(w))

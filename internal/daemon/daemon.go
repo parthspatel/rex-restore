@@ -802,6 +802,9 @@ func (d *daemon) captureOnce(ctx context.Context, j job) (save.Outcome, string, 
 		source = "daemon-busy"
 	}
 	outcome, err := save.Block(ctx, j.rex, d.root, id, source, true)
+	if outcome == save.Written && err == nil {
+		_ = save.NoteRun(d.root, id, j.srv.Instance)
+	}
 	if outcome == save.Skipped {
 		return outcome, "full-screen program", err
 	}

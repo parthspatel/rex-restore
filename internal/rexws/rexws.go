@@ -335,6 +335,12 @@ func (c *Client) Call(ctx context.Context, method string, payload, out any) erro
 	err = c.c.write(opText, raw, by)
 	unwatch()
 	if err != nil {
+		// The watch above may have cut the write short, this call's or one
+		// that held the connection at that moment. Either way the caller
+		// gave up: say so, not that the write timed out.
+		if cause := ctx.Err(); cause != nil {
+			err = cause
+		}
 		c.fail(fmt.Errorf("rex %s: not sent: %w", method, err))
 		return c.Err()
 	}

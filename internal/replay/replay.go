@@ -50,6 +50,9 @@ type Result struct {
 	RunningAt time.Time // when that command started; zero if it never ran
 	EndedAt   time.Time // when the pane lost its terminal; zero if unknown
 	SeenAt    time.Time // when the pane was last captured; zero if never
+	// Run is the server run the saved state was captured in, or empty when
+	// nobody who knew noted it.
+	Run string
 }
 
 // Stale reports whether live/ holds state and all of it predates since: it
@@ -218,6 +221,7 @@ func Run(blockDir string, srv Server, out io.Writer) (Result, error) {
 	if res.Running, res.Expanded = readCommand(filepath.Join(restored, "running")); res.Running != "" {
 		res.RunningAt = modTime(filepath.Join(restored, "running"))
 		res.EndedAt = modTime(filepath.Join(restored, "ended"))
+		res.Run = readLine(filepath.Join(restored, "run"))
 		for _, name := range []string{"scrollback.vt", "meta.json"} {
 			if at := modTime(filepath.Join(restored, name)); at.After(res.SeenAt) {
 				res.SeenAt = at

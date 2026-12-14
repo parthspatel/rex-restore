@@ -76,7 +76,29 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 		// The pane's own note is written when its program has exited, which
 		// a program that is slow to die delays. Where the daemon saw the
 		// server go away, the life ends there at the latest.
-		began, died := serverEnd(filepath.Dir(filepath.Dir(blockDir)), srv)
+		//
+		// The note is of the last run the daemon saw end, which need not be
+		// the one this command started in: the pane may have sat through a
+		// later run without being replayed, and two servers may share one
+		// state directory. Where the saved state names its run, only that
+		// run's end counts. Where it does not, the note must at least be of
+		// a run that had begun when the command started; one that does not
+		// say when its run began can still shorten the life, never vouch
+		// for it.
+		run, began, died := serverEnd(filepath.Dir(filepath.Dir(blockDir)), srv)
+		var later time.Time // a later run began here: this command's had ended
+		sure := false       // the note is of the run the command started in
+		switch {
+		case res.Run != "":
+			if sure = res.Run == run; !sure {
+				died = time.Time{}
+			}
+		case began.IsZero():
+		case began.After(res.RunningAt):
+			later, died = began, time.Time{}
+		default:
+			sure = true
+		}
 		var end time.Time
 		for _, at := range []time.Time{res.EndedAt, res.SeenAt} {
 			if at.After(srv.Started) {
@@ -84,6 +106,9 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 			}
 			if !died.Before(res.RunningAt) && at.After(died) {
 				at = died
+			}
+			if !later.IsZero() && at.After(later) {
+				at = later
 			}
 			if at.After(end) {
 				end = at
@@ -94,12 +119,7 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 		// does that), or not at all. The command was still the pane's
 		// running one, so it ran until the server went away, if the
 		// daemon saw when that was.
-		//
-		// Only the end of the very run the command started in says that.
-		// The note is of the last run the daemon saw end; if the pane sat
-		// through a later run without being replayed, that is another run,
-		// and how long it lived says nothing about this command.
-		if !end.After(res.RunningAt) && died.After(res.RunningAt) && !began.IsZero() && !began.After(res.RunningAt) {
+		if sure && !end.After(res.RunningAt) && died.After(res.RunningAt) {
 			end = died
 		}
 		switch life := end.Sub(res.RunningAt); {
@@ -154,23 +174,32 @@ func NoteServerEnd(root, instance string, started, at time.Time) error {
 	return writeFile(filepath.Join(root, "server-end"), []byte(line+"\n"))
 }
 
-// serverEnd returns when the run before srv went away and when it had
-// started, as far as that was noted, and zero times otherwise.
-func serverEnd(root string, srv Server) (began, end time.Time) {
+// serverEnd returns which run before srv was seen to go away, when, and when
+// it had started, as far as that was noted, and zero values otherwise.
+func serverEnd(root string, srv Server) (run string, began, end time.Time) {
 	f := strings.Split(readLine(filepath.Join(root, "server-end")), "\t")
-	if len(f) < 2 || f[0] == srv.Instance {
-		return time.Time{}, time.Time{}
+	if len(f) < 2 || f[0] == "" || f[0] == srv.Instance {
+		return "", time.Time{}, time.Time{}
 	}
 	end, err := time.Parse(time.RFC3339Nano, f[1])
-	if err != nil || end.After(srv.Started) {
-		return time.Time{}, time.Time{}
+	if err != nil {
+		return "", time.Time{}, time.Time{}
 	}
 	if len(f) > 2 {
 		if t, err := time.Parse(time.RFC3339Nano, f[2]); err == nil && !t.After(end) {
 			began = t
 		}
 	}
-	return began, end
+	if end.After(srv.Started) {
+		// The daemon was slow to see it: a run that had begun before this
+		// one did was over by the time this one began. Without its start
+		// there is no telling the note is not of a run beside this one.
+		if began.IsZero() || !began.Before(srv.Started) {
+			return "", time.Time{}, time.Time{}
+		}
+		end = srv.Started
+	}
+	return f[0], began, end
 }
 
 // Hold records that cmd must not be started by itself in this pane, for a

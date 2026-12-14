@@ -76,6 +76,14 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 	default:
 		return err
 	}
+	// A file that reads exactly as rexkeep writes one is rexkeep's own
+	// output, not the user's file as it was.
+	own := false
+	if orig != nil {
+		if again, err := encode(doc); err == nil {
+			own = bytes.Equal(again, orig)
+		}
+	}
 	hooks, ok := doc["hooks"].(map[string]any)
 	if !ok {
 		if doc["hooks"] != nil {
@@ -134,32 +142,13 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 		kept = append(kept, codexEntry(bin))
 		said = append(said, fmt.Sprintf("added a SessionStart hook to %s (new Codex sessions report themselves to Rex)", path))
 	}
-	if lost {
-		// Settings of the user's go with the entry. Keep the file as it
-		// was, so they are not gone for good.
-		// Under a name that is free: an earlier copy is not replaced.
-		before := path + ".rexkeep-removed"
-		for n := 2; n < 100; n++ {
-			if _, err := os.Lstat(before); errors.Is(err, os.ErrNotExist) {
-				break
-			}
-			before = fmt.Sprintf("%s.rexkeep-removed.%d", path, n)
-		}
-		if err := writeKeepingMode(before, orig, 0o600); err != nil {
-			return err
-		}
-		said = append(said, fmt.Sprintf("an entry that was removed had settings added to it; the file as it was is in %s", before))
-	}
 	if kept == nil {
 		kept = []any{}
 	}
 	hooks["SessionStart"] = kept
 	doc["hooks"] = hooks
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(doc); err != nil {
+	text, err := encode(doc)
+	if err != nil {
 		return err
 	}
 	mode := os.FileMode(0o600)
@@ -171,10 +160,11 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 		// it. No later run replaces it: not one that finds rexkeep's entry
 		// in the file, and not one after the entry was removed, when the
 		// file is already one rexkeep has written.
-		// Nor is a file that already holds rexkeep's entry ever the
-		// backup: that is not the user's file as it was.
+		// Nor is a file that holds rexkeep's entry and reads as rexkeep
+		// wrote it ever the backup: that is not the user's file as it
+		// was. One the user has written into since is kept.
 		backup := path + ".rexkeep-backup"
-		if _, err := os.Lstat(backup); errors.Is(err, os.ErrNotExist) && !had {
+		if _, err := os.Lstat(backup); errors.Is(err, os.ErrNotExist) && !(had && own) {
 			if err := writeKeepingMode(backup, orig, mode); err != nil {
 				return err
 			}
@@ -182,13 +172,43 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 	} else if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	if err := writeKeepingMode(path, buf.Bytes(), mode); err != nil {
+	if err := writeKeepingMode(path, text, mode); err != nil {
 		return err
+	}
+	if lost {
+		// Settings of the user's go with the entry. Keep the file as it
+		// was, so they are not gone for good.
+		// Under a name that is free: an earlier copy is not replaced.
+		before := path + ".rexkeep-removed"
+		for n := 2; n < 100; n++ {
+			if _, err := os.Lstat(before); errors.Is(err, os.ErrNotExist) {
+				break
+			}
+			before = fmt.Sprintf("%s.rexkeep-removed.%d", path, n)
+		}
+		// After the file itself: a copy beside a file that did not change
+		// would explain nothing.
+		if err := writeKeepingMode(before, orig, 0o600); err != nil {
+			return fmt.Errorf("%s was changed, but the file as it was could not be kept: %w", path, err)
+		}
+		said = append(said, fmt.Sprintf("an entry that was removed had settings added to it; the file as it was is in %s", before))
 	}
 	for _, line := range said {
 		fmt.Fprintln(out, line)
 	}
 	return nil
+}
+
+// encode writes a hooks file the way rexkeep does.
+func encode(doc map[string]any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(doc); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // plain reports whether a command isOurs has accepted is the one rexkeep

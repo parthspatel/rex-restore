@@ -361,6 +361,24 @@ func TestNeverInsideScripts(t *testing.T) {
 		"docker run -v `pwd`:/code img":    Prefill,
 		`tail -f ${LOGDIR}/open`:           Prefill,
 		`sort -S 10M big.txt`:              Prefill,
+		// Spelled-out and bundled forms, and "eval" only as the program.
+		`su --command "git push" dev`:      None,
+		`su --command="git push"`:          None,
+		`su --session-command "rm -rf x"`:  None,
+		`fish --command "git push"`:        None,
+		`fish --init-command="git push"`:   None,
+		`env -iS "git push origin main"`:   None,
+		`env -iS"git push"`:                None,
+		`eval -- git push`:                 None,
+		`time eval "git push"`:             None,
+		`grep eval rm`:                     Prefill,
+		`git log -S eval rm`:               Prefill,
+		`git log -S code --split-string x`: Prefill,
+		// An assignment with a substitution in it is still an assignment.
+		`PATH=$(pwd)/bin:$PATH git push && npm run dev`: None,
+		`A=${B}/x rm -rf build`:                         None,
+		`A=1 B=$(pwd)/x git push`:                       None,
+		`echo A=$(pwd)/x git push`:                      Prefill,
 		// From the last review: quotes and further substitutions in the
 		// rest of such a word, and a ")" that closes no substitution.
 		`cd ${HOME}"/My Projects/app" && git push && npm run dev`: None,

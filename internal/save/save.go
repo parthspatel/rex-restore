@@ -45,6 +45,24 @@ type modesReply struct {
 	Screen string `json:"screen"`
 }
 
+// NoteRun records which server run block's saved state belongs to, so that a
+// later start can tell whose end says how long the pane's command lived. It
+// is for the caller that has just saved the block and knows the run; it never
+// creates the state it describes.
+func NoteRun(root, block, run string) error {
+	dir, err := state.BlockDir(root, block)
+	if err != nil || run == "" {
+		return err
+	}
+	file := filepath.Join(dir, "live", "run")
+	if old, err := os.ReadFile(file); err == nil && strings.TrimSpace(string(old)) == run {
+		return nil
+	}
+	// Not through a temporary file and a rename: that would bring back a
+	// directory another start has just moved away.
+	return os.WriteFile(file, []byte(run+"\n"), 0o600)
+}
+
 // Block captures block and saves it under root. With checkScreen it first asks
 // whether the pane shows the alternate screen and skips it if so: a capture of
 // a full-screen program holds one screenful and would replace real history.

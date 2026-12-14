@@ -388,3 +388,29 @@ func TestCodexHookSaysNothingWhenItCannotWrite(t *testing.T) {
 		t.Errorf("the file changed:\n%s", data)
 	}
 }
+
+// From a review: a file that holds rexkeep's entry but that the user has
+// written into since (their own hooks, in their own order) is not rexkeep's
+// own output. With no backup yet, it is kept before it is rewritten.
+func TestCodexHookBacksUpAFileTheUserWroteIntoAfterTheInstall(t *testing.T) {
+	home := t.TempDir()
+	path := CodexHooksPath(home)
+	var out bytes.Buffer
+	if err := CodexHook(home, "/a/rexkeep", false, &out); err != nil {
+		t.Fatal(err)
+	}
+	own, _ := os.ReadFile(path)
+	edited := "{\"zeta\": 1,\n" + strings.TrimPrefix(string(own), "{")
+	if err := os.WriteFile(path, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CodexHook(home, "/b/rexkeep", false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if backup, _ := os.ReadFile(path + ".rexkeep-backup"); string(backup) != edited {
+		t.Errorf("the file as the user left it was not kept:\n%s", backup)
+	}
+	if now, _ := os.ReadFile(path); !strings.Contains(string(now), "/b/rexkeep") || !strings.Contains(string(now), "zeta") {
+		t.Errorf("after the update:\n%s", now)
+	}
+}

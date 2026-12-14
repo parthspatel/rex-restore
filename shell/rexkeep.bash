@@ -222,6 +222,8 @@ _rexkeep_is_running() {
   full=${full//[[:space:]]/} REPLY=${REPLY//[[:space:]]/}
   case $full in
     "$REPLY"|"$REPLY"[\;\&\|\#]*) return 0 ;;
+    # "ls |& cat" is about to run as "ls 2>&1".
+    "${REPLY%'2>&1'}|&"*) case $REPLY in *'2>&1') return 0 ;; esac ;;
     '!'*|'{'*|'('*|'[['*|'time'*|'if'*|'while'*|'until'*|'for'*|'case'*|'select'*|'function'*|'coproc'*)
       case $full in *"$REPLY"*) return 0 ;; esac ;;
   esac
@@ -526,7 +528,26 @@ _rexkeep_cwd=
 _rexkeep_inst=$$.$RANDOM$RANDOM
 _rexkeep_seq=0
 _rexkeep_prompts=0
+_rexkeep_status() { return "$1"; }
+
+# The prompt's entry. direnv's hook is run from here where the pane had a
+# value, or an environment of its own, over direnv's: that can only go over
+# it once direnv has set its own, and direnv's hook may stand after this one
+# in the prompt's commands. It finds nothing more to do when its turn comes.
+# What direnv exports is evaluated in the scope of its caller, so it is
+# called here, where the one local has a name no .envrc will export, and not
+# from the function below.
 _rexkeep_precmd() {
+  local _rexkeep_st=$?
+  if [ -n "${_rexkeep_over# }$_rexkeep_venv" ] && [ ! -e "$_rexkeep_root/disabled" ] &&
+    declare -F _direnv_hook >/dev/null 2>&1; then
+    _direnv_hook
+  fi
+  _rexkeep_status "$_rexkeep_st"
+  _rexkeep_prompt
+}
+
+_rexkeep_prompt() {
   local st=$?
   [ -e "$_rexkeep_root/disabled" ] && return $st
   # When the server dies the pane hangs up and the running command is
@@ -572,14 +593,6 @@ _rexkeep_precmd() {
     # Set the saved variables again where a later line of .bashrc replaced
     # them, except those direnv has set for this directory.
     local pair name under= asked=
-    # A value the pane had set over direnv's can only go over it once
-    # direnv has set its own. Its hook may stand after this function in the
-    # prompt's commands: it is run here first, and finds nothing more to do
-    # when its turn comes.
-    _rexkeep_over=${_rexkeep_over-}
-    if [ -n "${_rexkeep_over# }" ] && declare -F _direnv_hook >/dev/null 2>&1; then
-      _direnv_hook
-    fi
     while IFS= read -r pair; do
       name=${pair%%=*}
       [ -n "$name" ] || continue
@@ -618,10 +631,16 @@ $name="*) _rexkeep_envfail="direnv has set $name for this directory" ;;
     done <<EOT
 $_rexkeep_env
 EOT
-    _rexkeep_env= _rexkeep_over=
+    _rexkeep_env=
   fi
+  _rexkeep_over=
   if [ -n "$_rexkeep_venv" ]; then
+    # direnv has had its turn (see _rexkeep_precmd), so the pane's own
+    # environment goes over direnv's, as it was. Where it does not take,
+    # the pane is not as it was.
     [ -r "$_rexkeep_venv/bin/activate" ] && . "$_rexkeep_venv/bin/activate"
+    [ "${VIRTUAL_ENV-}" = "$_rexkeep_venv" ] ||
+      _rexkeep_envfail="the Python environment $_rexkeep_venv could not be activated"
     _rexkeep_venv=
   fi
   # Numbered, because the saves of two quick prompts may finish in either

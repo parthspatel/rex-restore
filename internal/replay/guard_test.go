@@ -449,3 +449,66 @@ func TestGuardUsesTheServersEndWhenThePaneLeftNothing(t *testing.T) {
 		}
 	}
 }
+
+// From a review: the note is of the last run the daemon saw end. Where the
+// saved state names its run, only that run's end counts, whatever the times
+// say: two servers may share one state directory.
+func TestGuardMatchesTheNoteToTheRunOfTheState(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "blocks", "b")
+	os.MkdirAll(dir, 0o700)
+	start := run2.Started.Add(-10 * time.Minute)
+	res := ranFor("k9s", start, 0)
+	began := start.Add(-time.Hour)
+	NoteServerEnd(root, "another", began, start.Add(9*time.Minute))
+	res.Run = run1.Instance
+	if ok, _ := DefaultGuard.Allow(dir, res, run2, 1); ok {
+		t.Error("started on the strength of another server's life")
+	}
+	os.Remove(ledgerPath(dir))
+	res.Run = "another"
+	if ok, why := DefaultGuard.Allow(dir, res, run2, 1); !ok {
+		t.Errorf("held although its own run lived 9 min: %s", why)
+	}
+	// Its own run, known by name, needs no start time in the note.
+	os.Remove(ledgerPath(dir))
+	NoteServerEnd(root, "another", time.Time{}, start.Add(9*time.Minute))
+	if ok, why := DefaultGuard.Allow(dir, res, run2, 1); !ok {
+		t.Errorf("held although its own run lived 9 min: %s", why)
+	}
+}
+
+// A pane that sat through a later run noted its end late, in that run. The
+// daemon's note is of that later run: the command's own had ended by the time
+// the later one began, and the stamp counts for no more than that.
+func TestGuardCutsALateStampAtTheNextRun(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "blocks", "b")
+	os.MkdirAll(dir, 0o700)
+	start := run2.Started.Add(-time.Hour)
+	res := ranFor("k9s", start, 30*time.Minute) // stamped half an hour on
+	NoteServerEnd(root, run1.Instance, start.Add(10*time.Second), start.Add(40*time.Minute))
+	if ok, why := DefaultGuard.Allow(dir, res, run2, 1); ok || !strings.Contains(why, "10 s") {
+		t.Errorf("the next run began 10 s in: ok=%v why=%q", ok, why)
+	}
+}
+
+// The daemon may see the old server gone only after the new one is up. A run
+// that began before this one was over when this one began.
+func TestGuardKeepsANoteDatedAfterTheNewStart(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "blocks", "b")
+	os.MkdirAll(dir, 0o700)
+	start := run2.Started.Add(-10 * time.Minute)
+	res := ranFor("k9s", start, 0)
+	NoteServerEnd(root, run1.Instance, start.Add(-time.Hour), run2.Started.Add(3*time.Second))
+	if ok, why := DefaultGuard.Allow(dir, res, run2, 1); !ok {
+		t.Errorf("held although the server lived 10 min: %s", why)
+	}
+	// Without its start, the note may be of a server beside this one.
+	os.Remove(ledgerPath(dir))
+	NoteServerEnd(root, run1.Instance, time.Time{}, run2.Started.Add(3*time.Second))
+	if ok, _ := DefaultGuard.Allow(dir, res, run2, 1); ok {
+		t.Error("started on a note that does not say when its run began")
+	}
+}

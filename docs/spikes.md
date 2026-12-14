@@ -269,24 +269,44 @@ with tests. The ones that changed behaviour:
 
 A last pass over those fixes (32 findings: 1 high, 9 medium, 22 low) was limited to what loses
 state, runs or records the wrong command, breaks a prompt or stalls the daemon. The high and
-the mediums are fixed, with the low ones that were a line or two. Left as they are, known:
+the mediums are fixed, with the low ones that were a line or two.
 
-- The note of a server's end is one file for the state directory. Two Rex servers that share
-  it can read each other's note (the guard compares times, not which server it was).
-- A note dated after the next server's start is not used, so a command can be held (never
-  run) after a restart faster than the daemon notices. It costs one Enter.
+The remaining low ones were taken up after that:
+
+- The daemon notes, next to a pane's saved state (`live/run`), which server run it captured it
+  in. The guard uses the note of a server's end only for that run; where the state names no
+  run (a pane the daemon never captured while its command ran), the note must be of a run that
+  had begun when the command started, and a later run's start cuts a late end stamp short.
+- A note dated after the next server's start counts as that start, if it says when its own
+  run began.
+- `none` rules are looked for behind `--command`, `--session-command` and `--init-command`
+  (also with `=`), `-S` anywhere in a bundle of `env` options, and `eval --`. A word `eval`
+  that is an argument of another program is no longer read as the shell's.
+- A leading assignment with a substitution in it (`PATH=$(pwd)/bin:$PATH git push`) is an
+  assignment: the command after it is looked at.
+- bash: direnv's hook, when rexkeep runs it early, runs where no local variable can take
+  what an `.envrc` exports. It is also run early when a Python environment is to be put
+  back, which then goes over direnv's; one that cannot be activated keeps the command from
+  running by itself.
+- bash: a repeated `cmd |& other` is recognised as the line that runs.
+- A value that showed over direnv's at the shell's first prompt, before the pane did
+  anything, is a startup file's doing and is not saved (`live/env_base_over`).
+- The Codex hook file is backed up before a rewrite unless it reads exactly as rexkeep wrote
+  it; the copy kept at a removal is written after the file itself.
+- A call on the socket that is given up while it is being sent says so, instead of
+  reporting a write that timed out.
+
+Left as they are, known:
+
 - A refused connection is taken for a server that is gone; a live server with a full accept
-  queue refuses too.
-- `none` rules are not looked for behind `su --command`, `fish --command`, or `-S` inside a
-  bundle of `env` options; and a word `eval` or `-S` that is an argument of some other
-  program is read as if it were the shell's.
-- bash: direnv's hook, when rexkeep runs it early, runs inside a function with local
-  variables named `pair`, `name`, `under`, `asked`; an `.envrc` that exports one of those
-  names loses it. A Python environment activated over direnv's is not put back after it.
-- bash: `cmd |& other` and a line with a comment, repeated with `HISTCONTROL=ignoredups`,
-  are not recognised as the line that runs, and are not recorded.
-- A startup-file value that already showed over direnv's when the shell started is saved as
-  the pane's own.
-- The Codex hook file is rewritten without a backup when it already held rexkeep's entry
-  and no backup existed.
+  queue refuses too. The cost is a note of an end that is too early, which can hold a command
+  (never run one); the note is written again when the server does go.
+- Two Rex servers that share a state directory: a pane the daemon never captured while its
+  command ran is still judged by times alone.
+- A word `sh`, `env` or `-c` that is an argument of some other program is read as if it
+  started a script. That finds a command too many, never one too few.
+- bash: a repeated line that ends in a comment may not be recognised as the line that runs,
+  and is then not recorded.
+- bash 3.2: a repeated `cmd |& other` is not recognised (the pattern needs bash 4).
+
 
