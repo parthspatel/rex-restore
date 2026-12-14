@@ -402,7 +402,26 @@ func TestNeverInsideScripts(t *testing.T) {
 		`coproc eval "git push"`:                      None,
 		`env GIT_PAGER=less git log -pS claude`:       Prefill,
 		`env FOO=1 curl -sS https://example.com/open`: Prefill,
-		`env -u FOO -S "git push"`:                    None,
+		// From the review of that: values of options, and state armed
+		// by words that run nothing.
+		`env -iu FOO -S "git push"`:                                    None,
+		`env --unset FOO -S "git push"`:                                None,
+		`env --chdir /srv -S "git push"`:                               None,
+		`fish -d debug -c "git push"`:                                  None,
+		`fish --profile /tmp/p --command "git push"`:                   None,
+		`zsh --emulate csh -c "git push"`:                              None,
+		`bash 2>/dev/null -c "git push"`:                               None,
+		`SHELL=/bin/bash eval "git push"`:                              None,
+		`EDITOR=/usr/bin/env eval "git push"`:                          None,
+		`exec -a sh eval "git push"`:                                   None,
+		`sudo -u deploy PATH=$(pwd)/bin:$PATH git push && npm run dev`: None,
+		`nice -n 5 env A=$(pwd)/x rm -rf build; tail -f log`:           None,
+		`repeat 3 git push; npm run dev`:                               None,
+		`coproc git push; npm run dev`:                                 None,
+		`time repeat 3 eval "git push"`:                                None,
+		`tail -f {app,db}/open`:                                        Prefill,
+		`watch ls {blue,green}/code`:                                   Prefill,
+		`env -u FOO -S "git push"`:                                     None,
 		// From the last review: quotes and further substitutions in the
 		// rest of such a word, and a ")" that closes no substitution.
 		`cd ${HOME}"/My Projects/app" && git push && npm run dev`: None,

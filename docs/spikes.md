@@ -317,8 +317,31 @@ A review of that round (15 findings: 1 high, 4 medium, 10 low; all confirmed, al
 - The address check looks at every element of a value and at `DOMAIN/user:password@host`.
 - The Codex side copy never replaces an earlier one, also when ninety-nine exist.
 
+A review of those fixes (13 findings: 5 medium, 8 low; all confirmed). Fixed: values of
+`env` and shell options before a `-S` or `-c` (`env --unset X -S …`, `fish -d debug -c …`),
+`eval` after a word that only looks like a shell (`SHELL=/bin/bash eval …`), assignments
+behind a wrapper's option value (`sudo -u deploy A=$(…) cmd`), the command behind `repeat N`
+and `coproc`, a brace expansion that starts its word, image digests and directory lists
+taken for addresses with a password, `for((` and the like in bash, and a late note without
+a start time for state that names its run.
+
 Left as they are, known:
 
+- A note of another run that began after the command started cuts the pane's end stamp at
+  that start, also when the state names its run. With two servers on one state directory
+  that holds a command that did live long (one Enter, at each restart for which the other
+  server's note is the latest).
+- State that names no run (a pane the daemon never wrote a capture for while its command
+  ran) is not vouched for by a note the daemon wrote after the next server was up: after a
+  restart faster than the daemon notices, such a command is held.
+- A shell that replaces itself before its first prompt (`exec zsh` at the end of a startup
+  file) takes its baseline as a shell that carries the pane's own exports: a startup file's
+  value over direnv's is then saved as the pane's. Telling it from `exec zsh` typed in a
+  pane whose hook was just installed needs something the older shell did not leave.
+- A hook file from before `REXKEEP_FRESH` with a newer binary: the same. The hook and the
+  binary are installed together.
+- `time repeat 3 git push`: the command behind `repeat` is found only where `repeat` starts
+  the command.
 - A refused connection is taken for a server that is gone; a live server with a full accept
   queue refuses too. The cost is a note of an end that is too early, which can hold a command
   (never run one); the note is written again when the server does go.

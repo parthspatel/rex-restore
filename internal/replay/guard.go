@@ -204,7 +204,9 @@ func serverEnd(root string, srv Server) (run string, began, end time.Time, slow 
 		// The daemon was slow to see it: a run that had begun before this
 		// one did was over by the time this one began. Without its start
 		// there is no telling the note is not of a run beside this one.
-		if began.IsZero() || !began.Before(srv.Started) {
+		// (The caller vouches on such a note only for state that names
+		// this very run; then no start is needed.)
+		if !began.IsZero() && !began.Before(srv.Started) {
 			return "", time.Time{}, time.Time{}, false
 		}
 		end, slow = srv.Started, true

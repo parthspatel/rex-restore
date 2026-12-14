@@ -229,6 +229,7 @@ _rexkeep_is_running() {
   case $full in
     '!'*|'{'*|'('*|'[['*) holds=1 ;;
     'time '*|'if '*|'while '*|'until '*|'for '*|'case '*|'select '*|'function '*|'coproc '*) holds=1 ;;
+    'time('*|'if('*|'while('*|'until('*|'for('*) holds=1 ;;
   esac
   full=${full//[[:space:]]/} REPLY=${REPLY//[[:space:]]/}
   case $full in

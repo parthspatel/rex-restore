@@ -637,13 +637,18 @@ func TestBareAddresses(t *testing.T) {
 		"admin:hunter2@db.internal:5432/app?sslrootcert=file:///etc/ca.pem": false,
 		"deploy:s3cr3t@10.0.0.5,http://fallback":                            false,
 		// And every element of a value, with a domain before the user.
-		"CORP/admin:Passw0rd@10.0.0.5":            false,
-		" admin:pw@host":                          false,
-		"host=db admin:pw@db":                     false,
-		"///admin:pw@host":                        false,
-		"http://a/x,deploy:s3cr3t@10.0.0.5":       false,
-		"/usr/bin:/opt/homebrew/opt/python@3/bin": true,
-		"git@github.com:org/repo":                 true,
+		"CORP/admin:Passw0rd@10.0.0.5":                   false,
+		" admin:pw@host":                                 false,
+		"host=db admin:pw@db":                            false,
+		"///admin:pw@host":                               false,
+		"http://a/x,deploy:s3cr3t@10.0.0.5":              false,
+		"/usr/bin:/opt/homebrew/opt/python@3/bin":        true,
+		"ghcr.io/org/app:1.2@sha256:deadbeef":            true,
+		"app:1.2@sha256:deadbeef":                        true,
+		"./bin:/opt/homebrew/opt/python@3.12/bin":        true,
+		"lib/x:/opt/homebrew/opt/openjdk@17/lib":         true,
+		"-cp .:/opt/homebrew/opt/openjdk@17/libexec/lib": true,
+		"git@github.com:org/repo":                        true,
 	} {
 		if got := ValidValue(v); got != want {
 			t.Errorf("ValidValue(%q) = %v", v, got)
