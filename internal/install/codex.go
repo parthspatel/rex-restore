@@ -88,7 +88,8 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 		return fmt.Errorf("%s: \"SessionStart\" is not a list; the file was not changed", path)
 	}
 	var kept []any
-	had, same, edited := false, false, false
+	// lost: an entry that goes carried something the user had added.
+	had, same, lost := false, false, false
 	for _, e := range list {
 		if !isOurs(e) {
 			kept = append(kept, e)
@@ -96,39 +97,46 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 		}
 		// The first of rexkeep's entries stays where it is, with whatever
 		// the user has added to it (a matcher, a timeout); only its command
-		// is set. Any further one is a leftover and goes.
-		edited = edited || extended(e)
+		// is set, and not even that if the user has written more into the
+		// command itself. Any further one is a leftover and goes.
 		if had || remove {
 			had = true
+			lost = lost || extended(e)
 			continue
 		}
 		had = true
-		same = command(e) == CodexCommand(bin)
-		e.(map[string]any)["hooks"].([]any)[0].(map[string]any)["command"] = CodexCommand(bin)
+		if plain(command(e)) {
+			same = command(e) == CodexCommand(bin)
+			e.(map[string]any)["hooks"].([]any)[0].(map[string]any)["command"] = CodexCommand(bin)
+		} else {
+			same = true
+		}
 		kept = append(kept, e)
 	}
+	// What is said is said once the files are written.
+	var said []string
 	switch {
 	case remove && !had:
 		return nil
 	case remove:
-		fmt.Fprintf(out, "removed the hook from %s\n", path)
-		if edited {
-			// Settings of the user's go with the entry. Keep the file as
-			// it was, so they are not gone for good.
-			before := path + ".rexkeep-removed"
-			if err := writeKeepingMode(before, orig, 0o600); err != nil {
-				return err
-			}
-			fmt.Fprintf(out, "the entry had settings added to it; the file as it was is in %s\n", before)
-		}
+		said = append(said, fmt.Sprintf("removed the hook from %s", path))
 	case same && len(kept) == len(list):
 		fmt.Fprintf(out, "the SessionStart hook is already in %s\n", path)
 		return nil
 	case had:
-		fmt.Fprintf(out, "updated the SessionStart hook in %s\n", path)
+		said = append(said, fmt.Sprintf("updated the SessionStart hook in %s", path))
 	default:
 		kept = append(kept, codexEntry(bin))
-		fmt.Fprintf(out, "added a SessionStart hook to %s (new Codex sessions report themselves to Rex)\n", path)
+		said = append(said, fmt.Sprintf("added a SessionStart hook to %s (new Codex sessions report themselves to Rex)", path))
+	}
+	if lost {
+		// Settings of the user's go with the entry. Keep the file as it
+		// was, so they are not gone for good.
+		before := path + ".rexkeep-removed"
+		if err := writeKeepingMode(before, orig, 0o600); err != nil {
+			return err
+		}
+		said = append(said, fmt.Sprintf("an entry that was removed had settings added to it; the file as it was is in %s", before))
 	}
 	if kept == nil {
 		kept = []any{}
@@ -151,8 +159,10 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 		// it. No later run replaces it: not one that finds rexkeep's entry
 		// in the file, and not one after the entry was removed, when the
 		// file is already one rexkeep has written.
+		// Nor is a file that already holds rexkeep's entry ever the
+		// backup: that is not the user's file as it was.
 		backup := path + ".rexkeep-backup"
-		if _, err := os.Lstat(backup); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(backup); errors.Is(err, os.ErrNotExist) && !had {
 			if err := writeKeepingMode(backup, orig, mode); err != nil {
 				return err
 			}
@@ -160,7 +170,24 @@ func CodexHook(home, bin string, remove bool, out io.Writer) error {
 	} else if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return writeKeepingMode(path, buf.Bytes(), mode)
+	if err := writeKeepingMode(path, buf.Bytes(), mode); err != nil {
+		return err
+	}
+	for _, line := range said {
+		fmt.Fprintln(out, line)
+	}
+	return nil
+}
+
+// plain reports whether a command isOurs has accepted is the one rexkeep
+// writes: one word, the program, before the arguments. Anything more in
+// front (a variable, a wrapper) is the user's.
+func plain(cmd string) bool {
+	prog := strings.TrimSuffix(cmd, " "+codexMark)
+	if !strings.ContainsAny(prog, " \t") {
+		return true
+	}
+	return len(prog) > 1 && prog[0] == '\'' && strings.IndexByte(prog[1:], '\'') == len(prog)-2
 }
 
 // decode reads a hooks file, which has to be one JSON object. Numbers are
@@ -213,7 +240,7 @@ func isOurs(entry any) bool {
 // "type" and "command".
 func extended(entry any) bool {
 	e := entry.(map[string]any)
-	if len(e) != 1 {
+	if len(e) != 1 || !plain(command(entry)) {
 		return true
 	}
 	for k := range e["hooks"].([]any)[0].(map[string]any) {

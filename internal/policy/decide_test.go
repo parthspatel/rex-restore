@@ -282,7 +282,17 @@ func TestWrapperRulesDoNotMaskTheProgram(t *testing.T) {
 	}{
 		{"auto caffeinate", "caffeinate -i rm -rf big", None},
 		{"auto caffeinate", "caffeinate -i git push", None},
-		{"auto caffeinate", "caffeinate -i make watch", Auto},
+		// A rule that names only the wrapper says nothing about a program
+		// behind it; one that names both does.
+		{"auto caffeinate", "caffeinate -i make watch", Prefill},
+		{"auto caffeinate make watch", "caffeinate -i make watch", Auto},
+		{"auto sudo", "sudo kubectl delete pod x", Prefill},
+		{"auto sudo kubefwd", "sudo -E kubefwd svc", Auto},
+		// Nor does a wrapper rule make a line less careful than the
+		// program's own rule.
+		{"auto caffeinate", "caffeinate -i tmux attach -t main", Reattach},
+		{"auto caffeinate tmux", "caffeinate -i tmux attach -t main", Reattach},
+		{"auto caffeinate k9s\nprefill k9s", "caffeinate -i k9s", Prefill},
 		{"auto caffeinate", "caffeinate -i", Auto},
 		{"auto time", "time claude", Resume},
 		{"auto nice", "nice -n 5 claude", Resume},
@@ -328,6 +338,25 @@ func TestNeverInsideScripts(t *testing.T) {
 		`git commit -m "git push; rm -rf x"`:                     Prefill,
 		`sh -c "npm run dev"`:                                    Prefill,
 		`kubectl logs -f "$(kubectl get pod -o name | head -1)"`: Prefill,
+		// From a review: other ways to hand a shell a script.
+		`env -S "git push origin main"`: None,
+		`env -S'rm -rf build'`:          None,
+		`env --split-string="git push"`: None,
+		`sh -ce "git push"`:             None,
+		`bash -cx 'git push'`:           None,
+		`bash -c -- "git push"`:         None,
+		`eval "git push"`:               None,
+		`eval git push`:                 None,
+		`su -c "git push"`:              None,
+		`sudo su -c "rm -rf x"`:         None,
+		`bash -c "bash -c \"bash -c 'bash -c \\\"echo hi\\\"'\""`: None, // too deep to look into
+		// What is left of a word after a substitution is no command.
+		`docker run -v $(pwd):/code img`:   Prefill,
+		`docker run -v "$(pwd):/code" img`: Prefill,
+		"docker run -v `pwd`:/code img":    Prefill,
+		`tail -f ${LOGDIR}/open`:           Prefill,
+		`sort -S 10M big.txt`:              Prefill,
+		`echo $(git push):x`:               None,
 	} {
 		if got := Classify(cmd, nil); got != want {
 			t.Errorf("Classify(%q) = %s, want %s", cmd, got, want)

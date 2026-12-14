@@ -441,3 +441,55 @@ func TestScrollbackRefusesAShortStoredResult(t *testing.T) {
 		}
 	}
 }
+
+// From a review: a long run of U+FFFD in the output itself, where the tail
+// starts (binary data shown in a terminal), was walked a byte at a time and
+// given up on. It is passed over in a few steps.
+func TestScrollbackTailStartsInALongRunOfReplacementCharacters(t *testing.T) {
+	lim := Limits{Lines: 100_000, Bytes: 400_000}
+	body := strings.Repeat("line of text\n", 60_000)
+	for _, run := range []int{11, 40, 5000} {
+		for shift := 0; shift < 3; shift++ {
+			at := len(body) - tailBytes(lim) - shift - 30 // the tail starts inside the run
+			full := body[:at] + strings.Repeat("�", run) + body[at+3*run:]
+			rex := &rextest.Fake{}
+			offsets := store(rex, full, len(full), 100_000)
+			res, err := Scrollback(context.Background(), rex, block, lim)
+			if err != nil {
+				t.Fatalf("run of %d, shift %d: %v", run, shift, err)
+			}
+			if len(*offsets) > 24 {
+				t.Errorf("run of %d, shift %d: %d reads", run, shift, len(*offsets))
+			}
+			if !strings.HasSuffix(res.Text, "line of text\r\n") || len(res.Text) < 300_000 {
+				t.Errorf("run of %d, shift %d: %d bytes", run, shift, len(res.Text))
+			}
+		}
+	}
+}
+
+// From a review: when reading further back fails and the shorter read had
+// cleaned to nothing, there is no capture. An empty one would replace what
+// is saved.
+func TestScrollbackAnEmptyShortReadIsNotACapture(t *testing.T) {
+	empty := "\x1b]8;;https://example.com/" + strings.Repeat("z", 150) + "\x1b\\\x1b]8;;\x1b\\\n"
+	full := strings.Repeat("real output\n", 50_000) + strings.Repeat(empty, 5000)
+	rex := &rextest.Fake{}
+	rex.On("format", map[string]any{"content": full[:1000], "id": 7, "total": len(full)})
+	reads := 0
+	rex.OnFunc("blob_read", func(raw json.RawMessage) (any, error) {
+		var a struct{ Offset int }
+		_ = json.Unmarshal(raw, &a)
+		if reads++; reads%2 == 0 {
+			return nil, errors.New("not_found: result 7")
+		}
+		return map[string]any{"data": full[a.Offset:], "eof": true}, nil
+	})
+	res, err := Scrollback(context.Background(), rex, block, Limits{Lines: 4000, Bytes: 400_000})
+	if err == nil {
+		t.Errorf("an empty capture was accepted: %d bytes", len(res.Text))
+	}
+	if n := rex.Count("format"); n != 2 {
+		t.Errorf("format called %d times, want a second try", n)
+	}
+}

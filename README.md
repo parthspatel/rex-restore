@@ -132,8 +132,11 @@ into: for a function `kl`, add a rule `auto kl`.
 A rule may name a wrapper: `prefill sudo kubefwd` holds `sudo kubefwd …` back (with options
 between the two as well, `sudo -E kubefwd …`) while plain `kubefwd` still runs by itself, and
 `none sudo` never offers any `sudo` line again. A wrapper rule only ever makes a line more
-careful: `auto sudo` does not bring back `sudo rm …` or `sudo claude`. `none` rules are also
-looked for inside `sh -c '…'`, `$(…)` and backticks. Text after a `#` word on a rule's line is
+careful than the program's own rule: `auto sudo` does not bring back `sudo rm …` or
+`sudo claude`. A rule that names the wrapper alone says nothing about the program behind it
+either: to have `sudo kubefwd …` run by itself, write `auto sudo kubefwd`. `none` rules are
+also looked for inside `sh -c '…'`, `eval`, `env -S`, `$(…)` and backticks, three scripts deep;
+a line with more inside it than that is not offered again. Text after a `#` word on a rule's line is
 a comment.
 
 A command also does not run by itself when the pane is not as it was: its directory is gone,

@@ -153,6 +153,10 @@ if [ -n "$_rexkeep_fresh" ] && [ -d "$_rexkeep_dir" ]; then
       env"	"*|unset"	"*)
         _rexkeep_env="$_rexkeep_env${_rexkeep_line#*	}
 "
+        # What goes over direnv's value waits for the first prompt, when
+        # direnv has set its own.
+        _rexkeep_name=${_rexkeep_line#*	}
+        case " ${_rexkeep_over-} " in *" ${_rexkeep_name%%=*} "*) continue ;; esac
         _rexkeep_setenv "${_rexkeep_line#*	}" || {
           _rexkeep_envfail=${_rexkeep_line#*	}
           _rexkeep_envfail="${_rexkeep_envfail%%=*} could not be set"
@@ -168,7 +172,7 @@ if [ -n "$_rexkeep_fresh" ] && [ -d "$_rexkeep_dir" ]; then
   done <<EOT
 $_rexkeep_out
 EOT
-  unset _rexkeep_out _rexkeep_line
+  unset _rexkeep_out _rexkeep_line _rexkeep_name
 fi
 unset _rexkeep_fresh
 
@@ -204,6 +208,22 @@ _rexkeep_hist() {
   entry=${entry#"${entry%%[![:space:]]*}"}
   _rexkeep_histno=${entry%%[!0-9]*}
 }
+# Whether the line $1 is what bash is about to run: it begins with
+# BASH_COMMAND, or is a loop or the like that holds it.
+_rexkeep_is_running() {
+  local full REPLY
+  [ -n "$1" ] || return 1
+  _rexkeep_expand "$1"
+  full=$REPLY
+  _rexkeep_squeeze "$BASH_COMMAND"
+  [ -n "$REPLY" ] || return 1
+  case $full in
+    "$REPLY"|"$REPLY"[\;\&\|]*|"$REPLY "[\;\&\|]*) return 0 ;;
+    '! '*|'{ '*|'('*|'[[ '*|'time '*|'if '*|'while '*|'until '*|'for '*|'case '*|'select '*|'function '*|'coproc '*)
+      case $full in *"$REPLY"*) return 0 ;; esac ;;
+  esac
+  return 1
+}
 # $1, if set, says the caller knows this is a line the user ran, and $2 is
 # that line if the caller has it (bash-preexec). Returns 1 when what is
 # about to run is not a line of the user's.
@@ -219,23 +239,20 @@ _rexkeep_record() {
     text=${text#?}
     text=${text# }
   fi
-  if [ -n "$user" ]; then
+  if ! shopt -qo history; then
+    # With the history turned off its newest entry is some earlier line,
+    # and nothing can be recorded. Every command counts as the user's.
+    user=1 text=''
+  elif [ -n "$user" ]; then
+    # bash-preexec hands over the newest entry of the history. Without a
+    # new entry (a line kept out of it) that is an earlier line too, unless
+    # it is the one that is about to run.
     [ -z "${2-}" ] || text=$2
-  elif [ "$num" != "$was" ] || ! shopt -qo history; then
-    # A new entry: the line. (With the history turned off nothing can be
-    # recorded, and every command counts as the user's.)
+    [ "$num" != "$was" ] || _rexkeep_is_running "$text" || text=''
+  elif [ "$num" != "$was" ]; then
+    user=1 # a new entry: the line
+  elif _rexkeep_is_running "$text"; then
     user=1
-  elif [ -n "$text" ]; then
-    _rexkeep_expand "$text"
-    full=$REPLY
-    _rexkeep_squeeze "$BASH_COMMAND"
-    if [ -n "$REPLY" ]; then
-      case $full in
-        "$REPLY"|"$REPLY"[\;\&\|]*|"$REPLY "[\;\&\|]*) user=1 ;;
-        '! '*|'{ '*|'('*|'[[ '*|'time '*|'if '*|'while '*|'until '*|'for '*|'case '*|'select '*|'function '*|'coproc '*)
-          case $full in *"$REPLY"*) user=1 ;; esac ;;
-      esac
-    fi
   fi
   [ -n "$user" ] || return 1
   _rexkeep_histno=$num
@@ -469,6 +486,7 @@ _rexkeep_fill() {
           # reach.
           READLINE_LINE='' READLINE_POINT=0
           builtin history -s -- "$cmd"
+          _rexkeep_hist # the entry just added is not a line the user ran
           _rexkeep_say "was running: $cmd (the Up arrow brings it back)" ;;
       esac
       case $key in
@@ -551,6 +569,13 @@ _rexkeep_precmd() {
     # Set the saved variables again where a later line of .bashrc replaced
     # them, except those direnv has set for this directory.
     local pair name under= asked=
+    # A value the pane had set over direnv's can only go over it once
+    # direnv has set its own. Its hook may stand after this function in the
+    # prompt's commands: it is run here first, and finds nothing more to do
+    # when its turn comes.
+    if [ -n "${_rexkeep_over# }" ] && declare -F _direnv_hook >/dev/null 2>&1; then
+      _direnv_hook
+    fi
     while IFS= read -r pair; do
       name=${pair%%=*}
       [ -n "$name" ] || continue

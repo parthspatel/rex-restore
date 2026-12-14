@@ -105,6 +105,12 @@ zpty -w -n z $'s\r'; collect 0.8; [[ $out != *RAN-42* && $out == *'command not f
 zpty -w -n z $'\e[A\e[A\r'; collect 0.8; ran; f=$?; stop
 check letter $(( a != 0 && b == 0 && c == 0 && d == 0 && f == 0 )) "a letter cancels and starts a line of its own; the command is named and comes back with the Up arrow"
 
+# From a review: the Up arrow must bring the command back at once, before
+# any line has been entered.
+start ""; await $waiting; zpty -w -n z x; collect 2.8; zpty -w -n z $'\C-u\e[A'; collect 0.3
+zpty -w -n z $'\r'; collect 0.8; ran; a=$?; stop
+check letter-up $(( a == 0 )) "after a letter cancelled, the first Up arrow brings the command back"
+
 start ""; await $waiting; zpty -w -n z $'\r'; collect 0.6; ran; a=$?; stop
 check enter $(( a == 0 )) "Enter runs it at once"
 
@@ -118,6 +124,11 @@ check arrow $(( a != 0 && c == 0 )) "an arrow key cancels"
 start ""; await $waiting; zpty -w -n z $'\e[200~zz\necho PASTED\n\e[201~'; collect 2.8; ran; a=$?
 [[ $out == *$'PASTED\r'* ]]; b=$?; declined; c=$?; stop
 check paste $(( a != 0 && b != 0 && c == 0 )) "pasted lines cancel and run nothing"
+# From a review: nor is the pasted text put after the saved command, where
+# one Enter would run the two as one line.
+start ""; await $waiting; zpty -w -n z $'\e[200~zz\e[201~'; collect 2.8; zpty -w -n z $'\r'; collect 0.8
+[[ $out != *RAN-42* && $out == *'command not found: zz'* ]]; a=$?; stop
+check paste-own-line $(( a == 0 )) "pasted text starts a line of its own"
 
 start 0; collect 1.0; ran; a=$?; stop
 check zero $(( a == 0 )) "a delay of 0 runs at once"

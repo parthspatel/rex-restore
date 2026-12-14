@@ -149,18 +149,28 @@ _rexkeep_line_init() {
     zle -R
     if read -t $wait -k 1 key; then
       _rexkeep_declined "$cmd"
-      if [[ $key != [[:print:]] ]]; then
+      # What a key or a paste sends after ESC has arrived with it.
+      local more= c=
+      if [[ $key == $'\e' ]]; then
+        while (( $#more < 5 )) && read -t 0.02 -k 1 c; do more+=$c; done
+      fi
+      if [[ $key != [[:print:]] && $more != '[200~' ]]; then
         zle -M ''
       else
         # A letter is the start of something the user is typing, perhaps
-        # without looking. It must not be typed onto the end of the saved
-        # command, where the next Enter would run the two as one line. The
-        # line is theirs; the saved command is named and kept in reach.
+        # without looking, and so is pasted text. It must not be typed onto
+        # the end of the saved command, where the next Enter would run the
+        # two as one line. The line is theirs; the saved command is named
+        # and kept in reach.
+        # The new entry takes the number of the line being edited; the
+        # editor moves on to the line after it, or the first Up arrow
+        # would pass the entry by.
+        print -rs -- "$cmd"
+        (( HISTNO++ )) 2>/dev/null
         BUFFER=
-        print -s -- "$cmd"
         zle -M "rexkeep: was running: $cmd (the Up arrow brings it back)"
       fi
-      zle -U -- "$key"
+      zle -U -- "$key$more"
       return 0
     fi
     zle -M ''
@@ -269,6 +279,9 @@ _rexkeep_replay() {
       # that direnv takes it as the value to put back on leaving a directory.
       env$'\t'*|unset$'\t'*)
                      _rexkeep_env+=("${line#*$'\t'}")
+                     # What goes over direnv's value waits for the first
+                     # prompt, when direnv has set its own.
+                     (( ${_rexkeep_over[(Ie)${${line#*$'\t'}%%=*}]} )) ||
                      _rexkeep_setenv "${line#*$'\t'}" ||
                        typeset -g _rexkeep_envfail="${${line#*$'\t'}%%=*} could not be set" ;;
       over$'\t'*)    _rexkeep_over+=("${line#*$'\t'}") ;;

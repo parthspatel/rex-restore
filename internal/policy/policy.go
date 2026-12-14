@@ -262,7 +262,17 @@ func parts(cmdline string) []string {
 	var b strings.Builder
 	quote := rune(0)
 	escaped := false
-	for _, c := range cmdline {
+	glued := false // inside what is left of a word after a substitution
+	line := []rune(cmdline)
+	for i, c := range line {
+		if glued {
+			// "$(pwd):/code" and "${DIR}/open": the rest of the word is
+			// part of an argument, not the start of a command.
+			if !strings.ContainsRune(" \t\n\r;|&", c) {
+				continue
+			}
+			glued = false
+		}
 		switch {
 		case escaped:
 			escaped = false
@@ -274,7 +284,13 @@ func parts(cmdline string) []string {
 			}
 		case c == '\'' || c == '"':
 			quote = c
-		case strings.ContainsRune(";|&(){}\n", c):
+		case c == ')' || c == '}':
+			if i+1 < len(line) && !strings.ContainsRune(" \t\n\r;|&(){}", line[i+1]) {
+				glued = true
+				continue
+			}
+			c = '\n'
+		case strings.ContainsRune(";|&({\n", c):
 			c = '\n'
 		}
 		b.WriteRune(c)
@@ -437,11 +453,24 @@ func byUser(command string, user []Rule) (class Class, matched bool) {
 	}
 	w, wrapped, _ := peel(command)
 	views := append(wrapped, rawWords(command), w)
-	for _, v := range views {
+	for i, v := range views {
 		if len(v) == 0 {
 			continue
 		}
-		if c, ok := matchSet(normalize(v), user); ok && (!matched || strictness[c] > strictness[class]) {
+		c, n := matchLen(normalize(v), user)
+		if n < 0 {
+			continue
+		}
+		if i < len(views)-1 && n == 1 && len(w) > 0 && strictness[c] < strictness[Default] {
+			if _, isWrapper := wrappers[v[0]]; isWrapper {
+				// A rule that names a wrapper and nothing after it says
+				// nothing about the program: "auto sudo" does not make
+				// every command under sudo run by itself. It holds for
+				// the wrapper alone ("caffeinate -dims").
+				continue
+			}
+		}
+		if !matched || strictness[c] > strictness[class] {
 			class, matched = c, true
 		}
 	}
@@ -450,9 +479,10 @@ func byUser(command string, user []Rule) (class Class, matched bool) {
 
 // classify returns the class of one command: what the user's rules say
 // about it, and failing those the built-in rule for the program behind the
-// wrappers. A user's rule about a wrapper does not undo "none" or "resume"
-// for the program behind it: "auto caffeinate" is not a way to have
-// "caffeinate -i git push" run by itself.
+// wrappers. A user's rule about a wrapper only ever makes a line more
+// careful than the program's own rule does: "auto caffeinate" is not a way
+// to have "caffeinate -i git push" run by itself, nor to run
+// "caffeinate -i tmux attach" without looking for its session.
 func classify(command string, user []Rule) (Class, bool) {
 	w, _ := words(command)
 	pc, pm := match(w, user)
@@ -460,7 +490,8 @@ func classify(command string, user []Rule) (Class, bool) {
 	switch {
 	case !um:
 		return pc, pm
-	case pm && (pc == None || pc == Resume):
+	case pm && strictness[pc] > strictness[uc]:
+		// The program's own rule is the more careful one.
 		return pc, true
 	}
 	return uc, true
@@ -479,41 +510,90 @@ func rawWords(command string) []string {
 }
 
 // scriptShells run the word after -c as a command line.
-var scriptShells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true}
+var scriptShells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true, "su": true}
+
+// substitutions rewrites the command substitutions of a word so that parts
+// splits them off: "$(" and an opening backtick start a command, and a
+// closing backtick ends one the way ")" does.
+func substitutions(w string) string {
+	var b strings.Builder
+	open := false
+	for i := 0; i < len(w); i++ {
+		switch {
+		case w[i] == '`' && !open:
+			b.WriteByte(';')
+			open = true
+		case w[i] == '`':
+			b.WriteByte(')')
+			open = false
+		case w[i] == '$' && i+1 < len(w) && w[i+1] == '(':
+			b.WriteByte(';')
+			i++
+		default:
+			b.WriteByte(w[i])
+		}
+	}
+	return b.String()
+}
+
+// scripts returns the command lines that one command of a line holds in its
+// words: the script of "sh -c", of "su -c", of "eval" and of "env -S", and
+// what stands in a command substitution.
+func scripts(part string) []string {
+	var out []string
+	if strings.Contains(part, "`") {
+		// Outside quotes too, where it does not end a word.
+		out = append(out, substitutions(part))
+	}
+	f := fields(part)
+	shell, env := false, false
+	for i, w := range f {
+		base := filepath.Base(w)
+		switch {
+		case shell && strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "c"):
+			// -c, or letters with it: -lc, -ce. The script is the next
+			// word that is not an option.
+			for _, next := range f[i+1:] {
+				if !strings.HasPrefix(next, "-") {
+					out = append(out, next)
+					break
+				}
+			}
+		case env && (w == "-S" || w == "--split-string") && i+1 < len(f):
+			out = append(out, f[i+1])
+		case env && strings.HasPrefix(w, "--split-string="):
+			out = append(out, strings.TrimPrefix(w, "--split-string="))
+		case env && strings.HasPrefix(w, "-S") && len(w) > 2:
+			out = append(out, w[2:])
+		case base == "eval" && i+1 < len(f):
+			// Its words, joined, are a command line.
+			out = append(out, strings.Join(f[i+1:], " "))
+		}
+		if strings.Contains(w, "$(") || strings.Contains(w, "`") {
+			out = append(out, substitutions(w))
+		}
+		shell = shell || scriptShells[base]
+		env = env || base == "env"
+	}
+	return out
+}
 
 // neverIn reports whether a "none" or "resume" rule matches any command of
-// a line, also one inside a quoted script (sh -c "...") or a command
-// substitution. Such text is split as if it stood in the line itself, which
-// finds a command too many rather than one too few.
+// a line, also one inside a script that is a word of the line (sh -c "...",
+// eval, env -S) or a command substitution. Such text is split as if it
+// stood in the line itself, which finds a command too many rather than one
+// too few. Scripts are followed three deep; a line with more than that is
+// not offered again, since nobody has looked at what is further in.
 func neverIn(cmdline string, user []Rule, depth int) (Class, bool) {
 	for _, part := range parts(cmdline) {
 		if c, matched := never(part, user); matched {
 			return c, true
 		}
-		if depth >= 3 {
-			continue
+		inner := scripts(part)
+		if len(inner) > 0 && depth >= 3 {
+			return None, true
 		}
-		if strings.Contains(part, "`") {
-			// Outside quotes too, where it does not end a word.
-			if c, matched := neverIn(strings.ReplaceAll(part, "`", ";"), user, depth+1); matched {
-				return c, true
-			}
-		}
-		f := fields(part)
-		shell := false
-		for i, w := range f {
-			script := ""
-			switch {
-			case shell && i+1 < len(f) && strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.HasSuffix(w, "c"):
-				// -c, or letters ending in it: -lc, -ic.
-				script = f[i+1]
-			case strings.Contains(w, "$(") || strings.Contains(w, "`"):
-				script = strings.NewReplacer("`", ";", "$(", ";").Replace(w)
-			}
-			shell = shell || scriptShells[filepath.Base(w)]
-			if script == "" {
-				continue
-			}
+		for _, script := range inner {
 			if c, matched := neverIn(script, user, depth+1); matched {
 				return c, true
 			}
@@ -572,6 +652,13 @@ func match(w []string, user []Rule) (Class, bool) {
 }
 
 func matchSet(w []string, set []Rule) (Class, bool) {
+	c, n := matchLen(w, set)
+	return c, n >= 0
+}
+
+// matchLen is matchSet, and returns how many words the rule that matched
+// has, or -1 when none did.
+func matchLen(w []string, set []Rule) (Class, int) {
 	best := -1
 	var class Class
 	for _, r := range set {
@@ -579,7 +666,7 @@ func matchSet(w []string, set []Rule) (Class, bool) {
 			best, class = len(r.Words), r.Class
 		}
 	}
-	return class, best >= 0
+	return class, best
 }
 
 func hasPrefix(words, prefix []string) bool {

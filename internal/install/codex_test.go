@@ -289,3 +289,102 @@ func TestCodexHookKeepsWhatTheUserAddedToItsEntry(t *testing.T) {
 		t.Errorf("after the removal:\n%s", data)
 	}
 }
+
+// From a review: a file rexkeep itself wrote is never the backup. It would
+// keep the user's real file from being backed up later.
+func TestCodexHookBackupIsNeverRexkeepsOwnFile(t *testing.T) {
+	home := t.TempDir()
+	path := CodexHooksPath(home)
+	var out bytes.Buffer
+	// No file at first: rexkeep creates it. Then the path changes, then
+	// the hook is removed.
+	for _, step := range []struct {
+		bin    string
+		remove bool
+	}{{"/a/rexkeep", false}, {"/b/rexkeep", false}, {"/b/rexkeep", true}} {
+		if err := CodexHook(home, step.bin, step.remove, &out); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := os.ReadFile(path + ".rexkeep-backup"); err == nil {
+			t.Fatalf("a backup was made of a file rexkeep wrote:\n%s", data)
+		}
+	}
+	// The user now writes hooks of their own; the next install backs
+	// those up.
+	os.WriteFile(path, []byte(codexExisting), 0o644)
+	if err := CodexHook(home, "/b/rexkeep", false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if backup, _ := os.ReadFile(path + ".rexkeep-backup"); string(backup) != codexExisting {
+		t.Errorf("the backup is not the user's file:\n%s", backup)
+	}
+}
+
+// From a review: a second entry of rexkeep's goes at an install; if the user
+// had added to it, the file as it was is kept. And a command the user wrote
+// more into is theirs: it is left as it is, and kept at a removal.
+func TestCodexHookKeepsWhatGoesWithALeftoverOrAnEditedCommand(t *testing.T) {
+	home := t.TempDir()
+	path := CodexHooksPath(home)
+	os.MkdirAll(filepath.Dir(path), 0o700)
+	two := `{"hooks": {"SessionStart": [
+  {"hooks": [{"type": "command", "command": "'/old/rexkeep' report --agent codex"}]},
+  {"matcher": "resume", "hooks": [{"type": "command", "command": "'/old/rexkeep' report --agent codex", "timeout": 9}]}
+]}}` + "\n"
+	os.WriteFile(path, []byte(two), 0o644)
+	var out bytes.Buffer
+	if err := CodexHook(home, "/new/rexkeep", false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _ := os.ReadFile(path + ".rexkeep-removed"); string(kept) != two || !strings.Contains(out.String(), ".rexkeep-removed") {
+		t.Errorf("the leftover's settings were not kept (%q):\n%s", out.String(), kept)
+	}
+	if data, _ := os.ReadFile(path); strings.Count(string(data), "report --agent codex") != 1 {
+		t.Errorf("want one entry:\n%s", data)
+	}
+
+	home = t.TempDir()
+	path = CodexHooksPath(home)
+	os.MkdirAll(filepath.Dir(path), 0o700)
+	own := `{"hooks": {"SessionStart": [
+  {"hooks": [{"type": "command", "command": "REXKEEP_STATE_DIR=/x /old/rexkeep report --agent codex"}]}
+]}}` + "\n"
+	os.WriteFile(path, []byte(own), 0o644)
+	out.Reset()
+	if err := CodexHook(home, "/new/rexkeep", false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(path); string(data) != own {
+		t.Errorf("a command the user had written more into was changed:\n%s", data)
+	}
+	if err := CodexHook(home, "/new/rexkeep", true, &out); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _ := os.ReadFile(path + ".rexkeep-removed"); string(kept) != own {
+		t.Errorf("the edited command was not kept at the removal:\n%s", kept)
+	}
+}
+
+// From a review: nothing is reported as done before it is.
+func TestCodexHookSaysNothingWhenItCannotWrite(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	home := t.TempDir()
+	path := CodexHooksPath(home)
+	os.MkdirAll(filepath.Dir(path), 0o700)
+	edited := `{"hooks": {"SessionStart": [{"matcher": "x", "hooks": [{"type": "command", "command": "/a/rexkeep report --agent codex"}]}]}}` + "\n"
+	os.WriteFile(path, []byte(edited), 0o644)
+	os.Chmod(filepath.Dir(path), 0o500)
+	defer os.Chmod(filepath.Dir(path), 0o700)
+	var out bytes.Buffer
+	if err := CodexHook(home, "/a/rexkeep", true, &out); err == nil {
+		t.Fatal("no error from a directory that cannot be written")
+	}
+	if out.Len() != 0 {
+		t.Errorf("said %q although nothing was written", out.String())
+	}
+	if data, _ := os.ReadFile(path); string(data) != edited {
+		t.Errorf("the file changed:\n%s", data)
+	}
+}

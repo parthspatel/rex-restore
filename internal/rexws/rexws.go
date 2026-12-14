@@ -199,12 +199,22 @@ func (c *Client) readLoop() {
 		if json.Unmarshal(raw, &kind) != nil || (kind.Type != "response" && kind.Type != "event") {
 			continue
 		}
+		// Of each type only the fields it is known to have are read.
 		var m struct {
 			ID      string          `json:"id"`
 			Payload json.RawMessage `json:"payload"`
 			Error   *Error          `json:"error"`
 		}
-		if err := json.Unmarshal(raw, &m); err != nil {
+		if kind.Type == "event" {
+			var ev struct {
+				Payload json.RawMessage `json:"payload"`
+			}
+			err = json.Unmarshal(raw, &ev)
+			m.Payload = ev.Payload
+		} else {
+			err = json.Unmarshal(raw, &m)
+		}
+		if err != nil {
 			c.fail(fmt.Errorf("rexws: unexpected %s message: %w", kind.Type, err))
 			return
 		}
@@ -319,7 +329,12 @@ func (c *Client) Call(ctx context.Context, method string, payload, out any) erro
 		return err
 	}
 	by, _ := ctx.Deadline()
-	if err := c.c.write(opText, raw, by); err != nil {
+	// A ctx that is cancelled ends the write too. The connection is closed
+	// for it in any case, below.
+	unwatch := context.AfterFunc(ctx, func() { _ = c.c.nc.SetWriteDeadline(time.Now()) })
+	err = c.c.write(opText, raw, by)
+	unwatch()
+	if err != nil {
 		c.fail(fmt.Errorf("rex %s: not sent: %w", method, err))
 		return c.Err()
 	}

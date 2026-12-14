@@ -91,17 +91,27 @@ func save(blockDir, live string, environ, user []string, base bool, seq string) 
 		for n, v := range cur {
 			baseline[n] = v
 		}
+		odd, marks := map[string]bool{}, map[string]string{}
+		for n := range unknown {
+			odd[n], marks[n] = true, p.marks[n]
+		}
 		applied := filepath.Join(blockDir, "env_applied")
 		if data, err := os.ReadFile(applied); err == nil {
-			old := map[string]string{}
+			old, oldOdd := map[string]string{}, map[string]string{}
 			if b, err := os.ReadFile(filepath.Join(blockDir, "restored", "env_base")); err == nil {
-				old = Decode(b)
+				old, oldOdd = Decode(b), oddMarks(b)
 			}
 			for _, n := range strings.Fields(string(data)) {
+				delete(baseline, n)
+				delete(odd, n)
+				delete(marks, n)
 				if v, ok := old[n]; ok {
 					baseline[n] = v
-				} else {
-					delete(baseline, n)
+				} else if m, was := oldOdd[n]; was {
+					// A value that was not saved at the old baseline:
+					// carried as that, mark and all, so that an unset of
+					// it in the pane is still one after this restart.
+					odd[n], marks[n] = true, m
 				}
 			}
 		}
@@ -109,7 +119,7 @@ func save(blockDir, live string, environ, user []string, base bool, seq string) 
 		// has done its work, and a crash in between repeats this step.
 		// With the names whose value at this point is not one to save:
 		// such a value seen later is then nothing the pane did.
-		if err := write(filepath.Join(live, "env_base"), append(Encode(baseline), encodeMarked(unknown, p.marks)...)); err != nil {
+		if err := write(filepath.Join(live, "env_base"), append(Encode(baseline), encodeMarked(odd, marks)...)); err != nil {
 			return false, err
 		}
 		_ = os.Remove(applied)
@@ -144,6 +154,9 @@ func save(blockDir, live string, environ, user []string, base bool, seq string) 
 	// before marks were written has none: nothing is concluded then.
 	lost := map[string]bool{}
 	wasOdd := oddMarks(data)
+	for n, v := range refused(data) {
+		wasOdd[n] = mark(n, v) // written as a value under earlier rules
+	}
 	for n := range unknown {
 		if m, was := wasOdd[n]; !was || m != "" && m != p.marks[n] {
 			lost[n] = true
@@ -156,11 +169,15 @@ func save(blockDir, live string, environ, user []string, base bool, seq string) 
 		}
 	}
 	// Before env, which is what a reader looks for first.
+	// What the pane set over direnv's value is the pane's doing whatever
+	// the baseline says: after a restart direnv's value would show.
 	over := map[string]bool{}
 	for n := range p.over {
-		if _, is := changed[n]; is {
-			over[n] = true
+		if unknown[n] || !Allowed(n, user) {
+			continue
 		}
+		changed[n] = cur[n] // empty for a variable the pane unset
+		over[n] = true
 	}
 	overPath := filepath.Join(live, "env_over")
 	if len(over) == 0 {
@@ -227,6 +244,11 @@ func Restore(blockDir string, user []string, userKnown, activateVenv bool) (Rest
 			res.Dropped = append(res.Dropped, n+" had a value that is not saved")
 		}
 	}
+	// Saved by an earlier rexkeep, whose rules let the value through.
+	old := refused(data)
+	for _, n := range sortedKeys(old) {
+		res.Dropped = append(res.Dropped, n+" had a value that is no longer saved")
+	}
 	names := make([]string, 0, len(saved))
 	for n := range saved {
 		names = append(names, n)
@@ -265,6 +287,11 @@ func Restore(blockDir string, user []string, userKnown, activateVenv bool) (Rest
 				res.Over = append(res.Over, v.Name)
 			}
 		}
+		for _, n := range res.Unset {
+			if over[n] {
+				res.Over = append(res.Over, n)
+			}
+		}
 	}
 	if len(given) == 0 {
 		_ = os.Remove(applied)
@@ -277,6 +304,15 @@ func Restore(blockDir string, user []string, userKnown, activateVenv bool) (Rest
 		return Restored{}, fmt.Errorf("noting restored variables: %w", err)
 	}
 	return res, nil
+}
+
+func sortedKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // anyFile reports whether a path list such as KUBECONFIG names at least one

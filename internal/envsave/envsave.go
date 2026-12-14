@@ -144,7 +144,24 @@ func Allowed(name string, user []string) bool {
 // characters (so it stays one line, and one word of a hook line), not longer
 // than MaxValue, and not an address with a password in it.
 func ValidValue(v string) bool {
-	if len(v) > MaxValue || userinfo.MatchString(v) || bareUserinfo.MatchString(v) || secretAssign.MatchString(v) {
+	// With a scheme in front, the pattern for that form has decided.
+	return validText(v) && (strings.Contains(v, "://") || !bareUserinfo.MatchString(v))
+}
+
+// ValidFor is ValidValue for the variable name. The built-in variables hold
+// names of targets, not addresses: "system:admin@prod" is a context there,
+// and not a password.
+func ValidFor(name, v string) bool {
+	for _, b := range Builtin {
+		if name == b {
+			return validText(v)
+		}
+	}
+	return ValidValue(v)
+}
+
+func validText(v string) bool {
+	if len(v) > MaxValue || userinfo.MatchString(v) || secretAssign.MatchString(v) {
 		return false
 	}
 	for _, r := range v {
@@ -166,7 +183,7 @@ func ValidValue(v string) bool {
 var userinfo = regexp.MustCompile(`://[^/@\s]+@|://[^/@\s]*:[^@\s]*@`)
 
 // bareUserinfo is user:password@host without a scheme in front.
-var bareUserinfo = regexp.MustCompile(`^[^/@\s:]+:[^/@\s]+@`)
+var bareUserinfo = regexp.MustCompile(`^(//)?[^/@\s:]*:[^@\s]+@`)
 
 // secretAssign is a password given by name inside a value: a query string
 // (?password=...) or a connection string (Password=...;).
@@ -288,14 +305,14 @@ func pick(environ, user []string) picked {
 			value, has := env[name]
 			if now, managed := next[name]; managed && has && value == now {
 				value, has = prev[name] // direnv's value is showing; this was under it
-			} else if managed && has {
-				p.over[name] = true // the pane's own value, set over direnv's
+			} else if managed {
+				p.over[name] = true // the pane's own value, or its unset, over direnv's
 			} else if before, removed := prev[name]; removed && !managed && !has {
 				value, has = before, true // direnv took it away for this directory
 			}
 			switch {
 			case !has || value == "":
-			case !ValidValue(value):
+			case !ValidFor(name, value):
 				unknown[name] = true
 				p.marks[name] = mark(name, value)
 			default:
@@ -359,7 +376,20 @@ func Decode(data []byte) map[string]string {
 	out := map[string]string{}
 	for _, line := range strings.Split(string(data), "\n") {
 		name, value, ok := strings.Cut(line, "=")
-		if ok && ValidName(name) && ValidValue(value) {
+		if ok && ValidName(name) && ValidFor(name, value) {
+			out[name] = value
+		}
+	}
+	return out
+}
+
+// refused returns the NAME=value lines of data whose value is not one to
+// save: lines written under earlier rules.
+func refused(data []byte) map[string]string {
+	out := map[string]string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		name, value, ok := strings.Cut(line, "=")
+		if ok && ValidName(name) && !ValidFor(name, value) {
 			out[name] = value
 		}
 	}

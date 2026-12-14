@@ -113,6 +113,12 @@ else
   type $'\e[A\e[A\r'; collect 0.8; ran; e=$?; stop
   check letter $(( a != 0 && b == 0 && c == 0 && d == 0 && e == 0 )) "a letter cancels and starts a line of its own; the command is named and comes back with the Up arrow"
 
+  # From a review: the saved command, put in the history at the cancel, is
+  # not a line the user ran. What runs next is not recorded as it.
+  start "" $auto "HISTCONTROL=ignoreboth"; await $waiting; type x; collect 2.8; type $'\C-u'; collect 0.2
+  run ' cat -u'; a=$REPLY; finish; stop
+  [[ -z $a ]]; check letter-record $(( $? == 0 )) "the command named at the cancel is not recorded as running for the next line ($a)"
+
   start "" $auto; await $waiting; type $'\r'; collect 0.8; ran; a=$?; stop
   check enter $(( a == 0 )) "Enter runs it at once"
 
@@ -201,6 +207,13 @@ else
   [[ $out == *'not started automatically: direnv has set AWS_PROFILE for this directory'* ]]; b=$?; declined; c=$?; stop
   check direnv-other $(( a != 0 && b == 0 && c == 0 )) "direnv's value over another than the saved one keeps the command from running"
   rm -f $work/under
+  # From a review: the pane had set a value over direnv's, and direnv's hook
+  # stands after rexkeep's in the prompt's commands. direnv would set its
+  # own value after rexkeep had looked, and the command would run with it.
+  saved=$'env\tAWS_PROFILE=prod\nover\tAWS_PROFILE\nauto\techo RAN-$((40+2)) end $AWS_PROFILE.'
+  start 0 $saved '_direnv_hook() { [ -n "$DIRENV_DIFF" ] || export DIRENV_DIFF=x AWS_PROFILE=proj; }; PROMPT_COMMAND=_direnv_hook'
+  await 'P> '; collect 1.5; [[ $out == *$'RAN-42 end prod.\r'* ]]; a=$?; stop
+  check direnv-late $(( a == 0 )) "a value set over direnv's is put back also when direnv's hook runs after rexkeep's"
 
   start 0 $'cd\t/nonexistent/rk\nauto\techo RAN-$((40+2)) end'; await 'P> '; collect 1.5; ran; a=$?
   [[ $out == *'not started automatically: its directory could not be entered'* ]]; b=$?; stop
@@ -242,6 +255,11 @@ run 'cat>/dev/null'; a=$REPLY; finish
 type $'e() { cat; }\r'; collect 0.3
 run 'e'; a=$REPLY; finish
 [[ $a == e ]]; check record-short $(( $? == 0 )) "a command whose name is part of the prompt's own is recorded ($a)"
+# From a review: with the history turned off, its newest entry is an earlier
+# line, and that was recorded for whatever ran next.
+type $' set +o history\r'; collect 0.3
+run 'cat -u'; a=$REPLY; finish
+[[ -z $a ]]; check record-nohist $(( $? == 0 )) "with the history turned off nothing is recorded, not the last line of the history either ($a)"
 stop
 
 # A trap that fires while the prompt waits is not the user running something.
@@ -284,6 +302,13 @@ start 0 "" "" "source $work/bp.bash"; await 'P> '; collect 0.5
 run 'cat'; a=$REPLY; finish; [[ ! -e $block/live/running ]]; b=$?; stop
 check preexec $(( b == 0 )) "with bash-preexec loaded the hook is one of its functions" 
 [[ $a == cat ]]; check preexec-record $(( $? == 0 )) "and records through it ($a)"
+# From a review: for a line kept out of the history, bash-preexec hands over
+# the entry before it.
+start 0 "" "HISTCONTROL=ignoreboth" "source $work/bp.bash"; await 'P> '; collect 0.5
+run 'cat'; a=$REPLY; finish
+run ' cat -u'; b=$REPLY; finish
+run 'cat'; c=$REPLY; finish; stop
+[[ $a == cat && -z $b && $c == cat ]]; check preexec-stale $(( $? == 0 )) "through bash-preexec a line kept out of the history is not recorded as the line before it ($a/$b/$c)"
 
 # PROMPT_COMMAND as an array (bash 5.1 and later).
 if $bash -c '(( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) ))'; then

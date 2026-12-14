@@ -83,6 +83,12 @@ func (c *Client) Socket() (path string, named bool) {
 	if strings.EqualFold(os.Getenv("REXKEEP_TRANSPORT"), "cli") {
 		return "", false
 	}
+	return c.SocketPath()
+}
+
+// SocketPath is Socket without regard to REXKEEP_TRANSPORT: where the
+// server's socket is, whether or not rexkeep talks over it.
+func (c *Client) SocketPath() (path string, named bool) {
 	if c.Server == "" {
 		if runtime.GOOS != "darwin" {
 			return "", false

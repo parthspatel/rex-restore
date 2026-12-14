@@ -540,3 +540,115 @@ func TestOwnValueOverDirenvs(t *testing.T) {
 		}
 	}
 }
+
+// From a review: a value the pane set over direnv's is the pane's doing also
+// when it is what the startup files had set, and so is an unset over
+// direnv's. Without a saved line, direnv's value would show after a restart.
+func TestOverDirenvEqualToTheBaseline(t *testing.T) {
+	diff := func(p, n map[string]string) string { return "DIRENV_DIFF=" + direnvDiff(t, p, n) }
+	dev := map[string]string{"AWS_PROFILE": "dev"}
+
+	dir := t.TempDir()
+	Save(dir, []string{"AWS_PROFILE=prod"}, nil, true, "")
+	Save(dir, []string{"AWS_PROFILE=prod", diff(map[string]string{"AWS_PROFILE": "prod"}, dev)}, nil, false, "")
+	if got, has := env(t, dir, "live", "env")["AWS_PROFILE"]; !has || got != "prod" {
+		t.Fatalf("the baseline's value over direnv's: saved %q (%v)", got, has)
+	}
+	os.Rename(filepath.Join(dir, "live"), filepath.Join(dir, "restored"))
+	if back, err := Restore(dir, nil, true, false); err != nil || len(back.Vars) != 1 || len(back.Over) != 1 {
+		t.Errorf("restored %+v, %v", back, err)
+	}
+
+	dir = t.TempDir()
+	Save(dir, nil, nil, true, "")
+	Save(dir, []string{diff(map[string]string{}, dev)}, nil, false, "") // direnv set it, the pane unset it
+	if got, has := env(t, dir, "live", "env")["AWS_PROFILE"]; !has || got != "" {
+		t.Fatalf("an unset over direnv's: saved %q (%v)", got, has)
+	}
+	os.Rename(filepath.Join(dir, "live"), filepath.Join(dir, "restored"))
+	if back, err := Restore(dir, nil, true, false); err != nil || len(back.Unset) != 1 || len(back.Over) != 1 {
+		t.Errorf("restored %+v, %v", back, err)
+	}
+}
+
+// From a review: a variable whose value at the baseline is not one to save,
+// and which the pane unset, stayed unset for one restart only.
+func TestUnsetOfAnUnsavedBaselineValueSurvivesRestarts(t *testing.T) {
+	user := []string{"HTTPS_PROXY"}
+	startup := []string{"HTTPS_PROXY=http://u:p@proxy"}
+	dir := t.TempDir()
+	Save(dir, startup, user, true, "")
+	Save(dir, nil, user, false, "") // the pane unset it
+	for restart := 1; restart <= 3; restart++ {
+		os.RemoveAll(filepath.Join(dir, "restored"))
+		if err := os.Rename(filepath.Join(dir, "live"), filepath.Join(dir, "restored")); err != nil {
+			t.Fatalf("restart %d: %v", restart, err)
+		}
+		back, err := Restore(dir, user, true, false)
+		if err != nil || len(back.Unset) != 1 || back.Unset[0] != "HTTPS_PROXY" {
+			t.Fatalf("restart %d: restored %+v, %v", restart, back, err)
+		}
+		// The new shell: the startup file set it, the hook unset it again.
+		Save(dir, nil, user, true, "")
+		Save(dir, nil, user, false, "")
+		if v, has := env(t, dir, "live", "env")["HTTPS_PROXY"]; !has || v != "" {
+			t.Fatalf("restart %d: the unset is no longer saved", restart)
+		}
+	}
+}
+
+// From a review: a line saved by an earlier rexkeep, whose value is no
+// longer one to save, was neither set again nor reported.
+func TestALineSavedUnderEarlierRulesIsReported(t *testing.T) {
+	user := []string{"DB_TARGET"}
+	dir := t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "restored"), 0o700)
+	os.WriteFile(filepath.Join(dir, "restored", "env"), []byte("DB_TARGET=alice:pw@db\nAWS_PROFILE=prod\n"), 0o600)
+	back, err := Restore(dir, user, true, false)
+	if err != nil || len(back.Vars) != 1 || back.Vars[0].Name != "AWS_PROFILE" {
+		t.Fatalf("restored %+v, %v", back, err)
+	}
+	if len(back.Dropped) != 1 || !strings.Contains(back.Dropped[0], "DB_TARGET") {
+		t.Errorf("Dropped = %q", back.Dropped)
+	}
+	// In a running shell: a baseline with such a line. The unchanged
+	// variable is not something the pane did.
+	dir = t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "live"), 0o700)
+	os.WriteFile(filepath.Join(dir, "live", "env_base"), []byte("DB_TARGET=alice:pw@db\n"), 0o600)
+	Save(dir, []string{"DB_TARGET=alice:pw@db"}, user, false, "")
+	if data, err := os.ReadFile(filepath.Join(dir, "live", "env")); err == nil {
+		t.Errorf("an unchanged value counts as the pane's: %q", data)
+	}
+}
+
+// From a review: what counts as a password in an address.
+func TestBareAddresses(t *testing.T) {
+	for v, want := range map[string]bool{
+		"user:pa/ss@host":   false,
+		":pw@host":          false,
+		"//u:p@host/share":  false,
+		"https://host/p@x":  true,
+		"host:8080":         true,
+		"a:b:c":             true,
+		"/k/a@x:/k/b":       true,
+		"system:admin@prod": false, // could be either; refused where it may be an address
+	} {
+		if got := ValidValue(v); got != want {
+			t.Errorf("ValidValue(%q) = %v", v, got)
+		}
+	}
+	// The built-in variables name targets.
+	for name, v := range map[string]string{"HELM_KUBECONTEXT": "system:admin@prod", "DOCKER_CONTEXT": "img:tag@sha256"} {
+		if !ValidFor(name, v) {
+			t.Errorf("ValidFor(%s, %q) = false", name, v)
+		}
+	}
+	if ValidFor("HELM_KUBECONTEXT", "https://u:p@host") || ValidFor("MY_TARGET", "system:admin@prod") {
+		t.Error("a password in an address got through")
+	}
+	own, unknown := Pick([]string{"HELM_KUBECONTEXT=system:admin@prod"}, nil)
+	if own["HELM_KUBECONTEXT"] != "system:admin@prod" || len(unknown) != 0 {
+		t.Errorf("Pick: %v %v", own, unknown)
+	}
+}

@@ -65,14 +65,29 @@ func Scrollback(ctx context.Context, c Caller, block string, lim Limits) (Result
 		// The stored result went away between the two calls (the server keeps
 		// one for a few minutes, and a pane has room for only so many). A
 		// fresh format call makes a new one.
-		res, err = scrollback(ctx, c, block, lim)
+		again, err2 := scrollback(ctx, c, block, lim)
+		if err2 == nil || again.Text != "" {
+			res = again
+		}
+		err = err2
 	}
-	return res, err
+	if err != nil && res.Text != "" {
+		// Reading further back failed. The shorter read is still the end
+		// of the output, and a capture; an empty one is not, and must not
+		// replace what is saved.
+		return res, nil
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	return res, nil
 }
 
 // errBlob marks a capture whose stored result could not be read whole.
 var errBlob = errors.New("reading the rest of the capture failed")
 
+// scrollback makes one attempt. With an error it may still return what a
+// shorter read gave, when only the reading further back failed.
 func scrollback(ctx context.Context, c Caller, block string, lim Limits) (Result, error) {
 	var first formatReply
 	err := c.BlockCall(ctx, block, "format", map[string]any{
@@ -114,10 +129,7 @@ func scrollback(ctx context.Context, c Caller, block string, lim Limits) (Result
 		from := max(0, b.total-size)
 		raw, err := b.from(from)
 		if err != nil {
-			if round > 0 {
-				return res, nil // the shorter read is still a good capture
-			}
-			return Result{}, err
+			return res, err // res: what the round before gave, if there was one
 		}
 		if from > 0 {
 			raw = dropPartialLine(raw)
@@ -158,13 +170,16 @@ const stray = "\uFFFD"
 
 // maxShift bounds the search for a character boundary. One is never more
 // than three bytes away; the rest is for output that itself holds U+FFFD
-// there, which looks the same.
+// there (binary data shown in a terminal), which looks the same.
 const maxShift = 32
 
-func (b *blob) part(offset int) (data string, eof bool, err error) {
+// probeBytes is the size of the replies asked for during that search.
+const probeBytes = 8192
+
+func (b *blob) part(offset, limit int) (data string, eof bool, err error) {
 	var r blobReply
 	err = b.c.BlockCall(b.ctx, b.block, "blob_read", map[string]any{
-		"id": b.id, "offset": offset, "max_bytes": replyBytes,
+		"id": b.id, "offset": offset, "max_bytes": limit,
 	}, &r)
 	if err != nil {
 		return "", false, fmt.Errorf("%w: %w", errBlob, err)
@@ -192,13 +207,25 @@ func (b *blob) from(from int) (string, error) {
 		}
 		return b.head[from:] + rest, nil
 	}
-	data, eof, err := b.part(from)
+	data, eof, err := b.part(from, replyBytes)
+	probed := false
 	for shift := 0; err == nil && strings.HasPrefix(data, stray); shift++ {
 		if shift == maxShift {
 			return "", fmt.Errorf("%w: no character boundary near byte %d", errBlob, from)
 		}
-		from++
-		data, eof, err = b.part(from)
+		// Of the U+FFFD the reply begins with, at most three stand for
+		// stray bytes. The others are characters of the output, three
+		// bytes each, and can be passed over in one step.
+		n := 0
+		for strings.HasPrefix(data[n*len(stray):], stray) {
+			n++
+		}
+		from += max(1, 3*(n-3))
+		data, eof, err = b.part(from, probeBytes)
+		probed = true
+	}
+	if err == nil && probed {
+		data, eof, err = b.part(from, replyBytes)
 	}
 	if err != nil {
 		return "", err
@@ -221,7 +248,7 @@ func (b *blob) read(offset int) (string, error) {
 		if part == maxParts {
 			return "", fmt.Errorf("capture did not end after %d parts", maxParts)
 		}
-		data, eof, err := b.part(offset + out.Len())
+		data, eof, err := b.part(offset+out.Len(), replyBytes)
 		if err != nil {
 			return "", err
 		}

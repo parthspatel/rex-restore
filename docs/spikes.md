@@ -246,3 +246,24 @@ end-to-end suite on the fixes found two more things, which unit and pty tests co
 
 `TestCountdownKeys` case `direnv-same` failed once while a review run kept the machine busy
 and passed in every run since: a timing limit in the driver, not seen again.
+
+A third review, of the fixes themselves, had 33 findings (30 confirmed), all worked through
+with tests. The ones that changed behaviour:
+
+- **The note of the server's end now says when that run started**, and counts as the end of a
+  command's life only for a command that started in that run. A pane that sat through a later
+  run without being replayed could otherwise borrow that run's long life.
+- **The daemon notes an end only when nothing listens on the socket** (or another run
+  answers). A server that hangs, or a daemon that is being stopped, is not an end.
+- **`none` rules are also found** in `env -S "…"`, `eval …`, `su -c`, and after `-c` in any
+  letter order (`sh -ce`, `bash -c --`). The rest of a word after a substitution
+  (`$(pwd):/code`, `${DIR}/open`) is no longer read as a command.
+- **A rule that names a wrapper alone does not promote the program behind it**: `auto sudo`
+  no longer runs `sudo kubectl delete …` by itself; `auto sudo kubefwd` is the way to say it.
+- **A value set over direnv's is set at the first prompt**, after direnv, so that direnv does
+  not take it for the value to put back on leaving the directory. In bash, direnv's hook is
+  run first if it stands later in `PROMPT_COMMAND`.
+- **zsh: the first Up arrow after a cancelled countdown** passed the command by, because
+  `print -s` gives the new entry the number of the line being edited. The hook moves the
+  editor on (`HISTNO++`). Seen in the pty driver once a case pressed Up before any Enter.
+

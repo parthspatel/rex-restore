@@ -297,6 +297,8 @@ func TestUnknownMessagesAreSkipped(t *testing.T) {
 	// Fields that mean something else in a type this client does not know.
 	_ = s.send(opText, []byte(`{"type":"something_new","id":7,"error":"text"}`))
 	_ = s.send(opText, []byte(`{"type":7}`))
+	// An event is read for its payload alone.
+	_ = s.send(opText, []byte(`{"type":"event","id":7,"error":"text","payload":{}}`))
 	_ = s.send(opText, []byte(`[1,2]`))
 	_ = s.send(opBinary, []byte{1, 2, 3})
 	_ = s.send(opText, []byte(`{"type":"response","id":"999","payload":1}`)) // answers nothing

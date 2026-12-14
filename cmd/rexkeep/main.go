@@ -459,12 +459,14 @@ func runReplay(args []string) error {
 	for _, why := range back.Dropped {
 		fmt.Fprintf(tty, "\x1b[2mrexkeep: not restored: %s\x1b[0m\r\n", why)
 	}
-	for _, v := range back.Vars {
-		fmt.Printf("env\t%s=%s\n", v.Name, v.Value)
-	}
-	// After the values, and a word older hooks pass over.
+	// Before the values: one that goes over direnv's is not set until
+	// direnv has set its own, or direnv would take it for the value to put
+	// back on leaving the directory.
 	for _, name := range back.Over {
 		fmt.Printf("over\t%s\n", name)
+	}
+	for _, v := range back.Vars {
+		fmt.Printf("env\t%s=%s\n", v.Name, v.Value)
 	}
 	for _, name := range back.Unset {
 		fmt.Printf("unset\t%s\n", name)

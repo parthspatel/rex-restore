@@ -354,7 +354,7 @@ func TestGuardUsesTheServersEndOverALateStamp(t *testing.T) {
 	if ok, _ := DefaultGuard.Allow(dir, res, run2, 1); !ok {
 		t.Fatal("setup: without a note of the server's end the stamp is believed")
 	}
-	if err := NoteServerEnd(root, run1.Instance, start.Add(5*time.Second)); err != nil {
+	if err := NoteServerEnd(root, run1.Instance, time.Time{}, start.Add(5*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if ok, why := DefaultGuard.Allow(dir, res, run2, 1); ok || !strings.Contains(why, "5 s") {
@@ -362,11 +362,11 @@ func TestGuardUsesTheServersEndOverALateStamp(t *testing.T) {
 	}
 	// A note about an older run (before the command started) or about this
 	// very run says nothing.
-	NoteServerEnd(root, "run-0", start.Add(-time.Hour))
+	NoteServerEnd(root, "run-0", time.Time{}, start.Add(-time.Hour))
 	if ok, why := DefaultGuard.Allow(dir, res, run2, 1); !ok {
 		t.Errorf("an older server end shortened the life: %s", why)
 	}
-	NoteServerEnd(root, run2.Instance, start.Add(5*time.Second))
+	NoteServerEnd(root, run2.Instance, time.Time{}, start.Add(5*time.Second))
 	if ok, why := DefaultGuard.Allow(dir, res, run2, 1); !ok {
 		t.Errorf("a note about the current run was used: %s", why)
 	}
@@ -425,13 +425,25 @@ func TestGuardUsesTheServersEndWhenThePaneLeftNothing(t *testing.T) {
 			t.Fatalf("%s: setup: started without any sign of life", name)
 		}
 		os.Remove(ledgerPath(dir))
-		NoteServerEnd(root, run1.Instance, start.Add(9*time.Minute))
+		began := start.Add(-time.Hour) // the run the command started in
+		NoteServerEnd(root, run1.Instance, began, start.Add(9*time.Minute))
 		if ok, why := DefaultGuard.Allow(dir, res, run2, 1); !ok {
 			t.Errorf("%s: held although the server lived 9 min after the start: %s", name, why)
 		}
+		// From a review: the note may be of a later run, one the pane sat
+		// through without being replayed. That run's long life says nothing
+		// about a command that brought down the run before it. Neither does
+		// a note that does not say when its run started.
+		for _, began := range []time.Time{start.Add(time.Minute), {}} {
+			os.Remove(ledgerPath(dir))
+			NoteServerEnd(root, run1.Instance, began, start.Add(9*time.Minute))
+			if ok, _ := DefaultGuard.Allow(dir, res, run2, 1); ok {
+				t.Errorf("%s: started on the strength of a run that began at %v, after the command", name, began)
+			}
+		}
 		// A server that went away soon after is still a reason to hold.
 		os.Remove(ledgerPath(dir))
-		NoteServerEnd(root, run1.Instance, start.Add(5*time.Second))
+		NoteServerEnd(root, run1.Instance, began, start.Add(5*time.Second))
 		if ok, why := DefaultGuard.Allow(dir, res, run2, 1); ok || !strings.Contains(why, "5 s") {
 			t.Errorf("%s: the server died 5 s in: ok=%v why=%q", name, ok, why)
 		}

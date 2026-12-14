@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -118,17 +120,35 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	d := newDaemon(cfg, cli, root, log, time.Now)
 	log.Info("daemon started", "state", root, "rex", cli.Bin, "server", cli.Server)
 
+	// gone reports whether the server is known not to be there: nothing
+	// listens on its socket. A question that merely got no answer does not
+	// say so. A socket file that is missing says so only where one is known
+	// to belong: at a path the environment names, or one this daemon has
+	// talked over.
+	socketSeen := false
+	gone := func() bool {
+		path, named := cli.SocketPath()
+		if path == "" {
+			return false
+		}
+		nc, err := net.DialTimeout("unix", path, time.Second)
+		if err == nil {
+			nc.Close()
+			return false
+		}
+		return errors.Is(err, syscall.ECONNREFUSED) || (errors.Is(err, fs.ErrNotExist) && (named || socketSeen))
+	}
 	d.reach = func(ctx context.Context) (string, bool) {
 		ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
 		rex, _, done, _, err := transport.Open(ctx, cli, false)
 		if err != nil {
-			return "", errors.Is(err, transport.ErrNoServer)
+			return "", gone()
 		}
 		defer done()
 		var who whoami
 		if rex.JSON(ctx, &who, "whoami", "--json") != nil {
-			return "", false
+			return "", gone()
 		}
 		return who.InstanceID, false
 	}
@@ -142,10 +162,11 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	var lostAt time.Time
 	note := func() {
 		if lost.InstanceID != "" {
-			_ = replay.NoteServerEnd(root, lost.InstanceID, lostAt)
+			_ = replay.NoteServerEnd(root, lost.InstanceID, lost.StartedAt, lostAt)
 			lost = whoami{}
 		}
 	}
+	socketWait := 5 * time.Second // until the next try of a socket that could not be used
 	for ctx.Err() == nil {
 		// One connection per server run, for its events and its captures.
 		// Without a socket to use, every question starts a rex process.
@@ -157,7 +178,11 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 			}
 		}
 		if err != nil || who.InstanceID == "" {
-			note()
+			// No answer is not an end: a server that hangs, or a daemon
+			// that is being stopped, gives none either.
+			if ctx.Err() == nil && gone() {
+				note()
+			}
 			if !waiting {
 				log.Info("no server; waiting")
 				waiting = true
@@ -181,13 +206,25 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 		began := d.now()
 		d.use(rex)
 		fctx, stop := context.WithCancel(ctx)
+		if kind == transport.Socket {
+			socketSeen = true
+			socketWait = 5 * time.Second
+		}
 		if why != nil {
 			// The socket is there and could not be used. Whatever was in
 			// the way may pass, so it is tried again now and then; once
-			// it works, this run is followed over it.
-			go retrySocket(fctx, cli, stop, log)
+			// it works, this run is followed over it. Each run that ends
+			// up on the command again waits longer before the next try.
+			go retrySocket(fctx, cli, socketWait, stop, log)
+			socketWait = min(2*socketWait, 10*time.Minute)
 		}
-		if at := d.follow(fctx, who); !at.IsZero() {
+		at := d.follow(fctx, who)
+		if at.IsZero() && fctx.Err() != nil && ctx.Err() == nil {
+			// Ended here, to move to the socket. Whether the server is
+			// still there shows when it is asked again.
+			at = d.now()
+		}
+		if !at.IsZero() {
 			lost, lostAt = who, at
 		}
 		stop()
@@ -195,7 +232,13 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 		// A stream that ends at once while the server still answers would
 		// otherwise make this loop spin, starting processes each time round.
 		if d.now().Sub(began) < 5*time.Second {
-			sleep(ctx, pause)
+			if lost.InstanceID != "" {
+				// What became of the run is not known yet, and the panes
+				// of a next run consult the note of its end: ask soon.
+				sleep(ctx, min(pause, 2*time.Second))
+			} else {
+				sleep(ctx, pause)
+			}
 			pause = min(2*pause, 30*time.Second)
 		} else {
 			pause = cfg.Retry
@@ -206,13 +249,14 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 
 // retrySocket ends a run that is followed through the rex command, by calling
 // stop, as soon as the server's socket can be used after all.
-func retrySocket(ctx context.Context, cli *rexcli.Client, stop func(), log *slog.Logger) {
-	for wait := 5 * time.Second; ; wait = min(2*wait, 10*time.Minute) {
+func retrySocket(ctx context.Context, cli *rexcli.Client, wait time.Duration, stop func(), log *slog.Logger) {
+	for ; ; wait = min(2*wait, 10*time.Minute) {
 		sleep(ctx, wait)
 		if ctx.Err() != nil {
 			return
 		}
-		_, kind, done, _, err := transport.Open(ctx, cli, false)
+		// Opened the way the daemon opens it, events and all.
+		_, kind, done, _, err := transport.Open(ctx, cli, true)
 		if err != nil {
 			continue
 		}
@@ -308,16 +352,20 @@ func (d *daemon) follow(ctx context.Context, who whoami) (lost time.Time) {
 				at := d.now()
 				d.log.Info("event stream ended", "instance", who.InstanceID)
 				if d.reach != nil {
-					if id, none := d.reach(ctx); !none && (id == "" || id == who.InstanceID) {
-						// The same run answers, or nothing is known yet.
-						return at
+					switch id, none := d.reach(ctx); {
+					case none:
+					case id == who.InstanceID:
+						// The same run answers: it lived until now at least.
+						return d.now()
+					case id == "":
+						return at // nothing is known yet
 					}
 				}
 				// The moment the server went away, as closely as anyone
 				// sees it. The guard on auto-run uses it: a pane's own
 				// note of its end can be late by as long as its program
 				// took to exit.
-				_ = replay.NoteServerEnd(d.root, who.InstanceID, at)
+				_ = replay.NoteServerEnd(d.root, who.InstanceID, who.StartedAt, at)
 				return time.Time{}
 			}
 			d.handle(line)

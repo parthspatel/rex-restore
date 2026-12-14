@@ -265,7 +265,14 @@ func (c *conn) read(limit int) (op byte, msg []byte, err error) {
 // and at once: when a write is under way (closing the socket is what ends
 // it) or an earlier one failed.
 func (c *conn) close() error {
-	if c.wmu.TryLock() {
+	// A write that is going well is over in microseconds; one that is not
+	// is not waited for.
+	locked := c.wmu.TryLock()
+	for wait := 0; !locked && wait < 20; wait++ {
+		time.Sleep(time.Millisecond)
+		locked = c.wmu.TryLock()
+	}
+	if locked {
 		if buf, err := newFrame(opClose, []byte{0x03, 0xE8}); err == nil { // 1000, normal
 			_ = c.send(buf, time.Now().Add(closeTimeout))
 		}

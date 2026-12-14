@@ -76,7 +76,7 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 		// The pane's own note is written when its program has exited, which
 		// a program that is slow to die delays. Where the daemon saw the
 		// server go away, the life ends there at the latest.
-		died := serverEnd(filepath.Dir(filepath.Dir(blockDir)), srv)
+		began, died := serverEnd(filepath.Dir(filepath.Dir(blockDir)), srv)
 		var end time.Time
 		for _, at := range []time.Time{res.EndedAt, res.SeenAt} {
 			if at.After(srv.Started) {
@@ -94,7 +94,12 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 		// does that), or not at all. The command was still the pane's
 		// running one, so it ran until the server went away, if the
 		// daemon saw when that was.
-		if !end.After(res.RunningAt) && died.After(res.RunningAt) {
+		//
+		// Only the end of the very run the command started in says that.
+		// The note is of the last run the daemon saw end; if the pane sat
+		// through a later run without being replayed, that is another run,
+		// and how long it lived says nothing about this command.
+		if !end.After(res.RunningAt) && died.After(res.RunningAt) && !began.IsZero() && !began.After(res.RunningAt) {
 			end = died
 		}
 		switch life := end.Sub(res.RunningAt); {
@@ -139,23 +144,33 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 	return why == "", why
 }
 
-// NoteServerEnd records when the server run instance was seen to go away.
-func NoteServerEnd(root, instance string, at time.Time) error {
-	return writeFile(filepath.Join(root, "server-end"), []byte(instance+"\t"+at.UTC().Format(time.RFC3339Nano)+"\n"))
+// NoteServerEnd records when the server run instance, which started at
+// started, was seen to go away.
+func NoteServerEnd(root, instance string, started, at time.Time) error {
+	line := instance + "\t" + at.UTC().Format(time.RFC3339Nano)
+	if !started.IsZero() {
+		line += "\t" + started.UTC().Format(time.RFC3339Nano)
+	}
+	return writeFile(filepath.Join(root, "server-end"), []byte(line+"\n"))
 }
 
-// serverEnd returns when the run before srv went away, if that was noted,
-// and the zero time otherwise.
-func serverEnd(root string, srv Server) time.Time {
-	id, at, ok := strings.Cut(readLine(filepath.Join(root, "server-end")), "\t")
-	if !ok || id == srv.Instance {
-		return time.Time{}
+// serverEnd returns when the run before srv went away and when it had
+// started, as far as that was noted, and zero times otherwise.
+func serverEnd(root string, srv Server) (began, end time.Time) {
+	f := strings.Split(readLine(filepath.Join(root, "server-end")), "\t")
+	if len(f) < 2 || f[0] == srv.Instance {
+		return time.Time{}, time.Time{}
 	}
-	t, err := time.Parse(time.RFC3339Nano, at)
-	if err != nil || t.After(srv.Started) {
-		return time.Time{}
+	end, err := time.Parse(time.RFC3339Nano, f[1])
+	if err != nil || end.After(srv.Started) {
+		return time.Time{}, time.Time{}
 	}
-	return t
+	if len(f) > 2 {
+		if t, err := time.Parse(time.RFC3339Nano, f[2]); err == nil && !t.After(end) {
+			began = t
+		}
+	}
+	return began, end
 }
 
 // Hold records that cmd must not be started by itself in this pane, for a
