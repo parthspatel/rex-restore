@@ -1,0 +1,106 @@
+# M0 spikes
+
+Run 2026-12-13 against a throwaway server (Rex 1.0.1, API revision 31, macOS arm64):
+
+```sh
+rex server run --listen unix:///tmp/rexkeep-spike/s.sock \
+  --state-dir /tmp/rexkeep-spike/state --config /tmp/rexkeep-spike/init.lua
+```
+
+started with `ZDOTDIR` pointing at a test `.zshrc` that logs what each pane's shell sees.
+Every client call used `--autostart=false -S unix:///tmp/rexkeep-spike/s.sock`.
+
+## Results
+
+| # | Question | Answer |
+|---|---|---|
+| 1 | Are block IDs / `$REX_BLOCK` stable across a clean stop? | **Yes.** Session, window, split and block IDs identical; layout tree identical. |
+| 1 | …and across `kill -9`? | **Yes.** Same IDs for all three blocks. |
+| 2 | Does a restored pane's shell run its rc file with `REX_BLOCK` set, before the first prompt? | **Yes.** `REX_BLOCK`, `REX_BIN_DIR`, `OSC7577_TOKEN` are set. `REX_SESSION` is not. `REX_SERVER` was not set in panes of this non-app server. |
+| 2 | Is rc output placed before the resume job of a resumed program? | **Open.** Needs a resumable program; deferred to M5. |
+| 3 | Does layout survive `kill -9`? | **Yes**, including a split made ~1 s before the kill (`clean_shutdown=false` path). |
+| 3 | Is the saved cwd stale after a crash? | **Not reproduced.** A `cd` ~1 s before the kill was restored. The plugin still records cwd itself (cheap, and the split may have forced the save). |
+| – | Is scrollback restored by Rex? | **No.** Restored panes start empty apart from `Last login: …`. |
+| 4 | `format` latency | 85 kB: 138 ms · 724 kB: 208 ms · full buffer: 207 ms. A bare CLI call costs 80–105 ms, so the server part is 30–110 ms. |
+| 4 | Scrollback size | The buffer is bounded: 10 MB of output left `total = 866 689` bytes. A full capture is always under 1 MB. |
+| 4 | Without `max_bytes` | Fails with `too_large` (413) once the reply passes 1 048 576 bytes. `max_bytes` is required. |
+| 4 | Blob files | Created only when the reply overflows (`id` set). Four files of ~217 kB were kept per terminal and rotated, so disk use is bounded. |
+| 4 | Overflow shape | `max_bytes: 983040` returned the **head** (804 306 of 866 689 bytes) plus `id`. The tail must be read with `blob_read {id, offset}`. |
+| 5 | What does `vt` + `unwrap` + `trim` contain? | Text, `\r\n` line ends, SGR (`ESC[…m`, 256-colour and truecolor) and cursor-forward `ESC[nC` in place of runs of spaces. No OSC seen. |
+| 6 | Does `process_changed` fire at command start and end? | **Yes**, within ~60 ms of each. Payload has `generation`, `foreground {pid, name, path, invoked_path, argv0, cwd}` and `ancestors[]`. |
+| – | Event envelope from `rex events --all --json` | `{type:"session_event", payload:{session_id, event:{type:"block_event", payload:{block_id, creator_name, name, payload}}}}` |
+| – | Stopping `rex events` | Needs SIGINT; prints `Error: interrupted`. `alarm`+`exec` does not stop it. |
+| – | Event noise | Every CLI call emits a `client_joined`/`client_left` pair to `--all` listeners. |
+
+## Consequences for the design
+
+- **Go.** In-place replay keyed on `$REX_BLOCK` works; no rebuild path is needed.
+- 1 Hz polling of a busy pane is affordable (≤ ~210 ms per capture, bounded size).
+- The "outermost shell" guard cannot use `SHLVL` (it was 2 in a top-level pane because the
+  server inherited it). Use an exported marker variable instead.
+- The sanitiser must keep SGR and handle `ESC[nC` (expand to spaces).
+- Capture flow: one `format` call with `max_bytes`; if `id` is set, `blob_read` the remainder.
+- The shell hook cannot rely on `REX_SERVER`; it falls back to the default endpoint.
+
+## Open prerequisite on the live machine
+
+Claude Code resume is not recording: `program_resume_records` for a live Claude pane returned
+no records. The installed `SessionStart` hook runs bare `rex … || true`, and `rex` was not on
+`PATH` inside that Claude session, although a fresh pane on the throwaway server did have Rex's
+directory on `PATH`.
+
+Cause: nix-darwin's `/etc/zshenv` sources `set-environment`, which sets `PATH` to a fixed list
+(guarded by `__NIX_DARWIN_SET_ENVIRONMENT_DONE`) and so drops the directory Rex prepended. The
+throwaway server inherited that guard from the shell that started it, which is why its panes
+kept `rex` on `PATH`. The rexkeep hook now appends `$REX_BIN_DIR` to `PATH` when it is missing.
+Whether Claude Code then records a resume session on the live machine is not yet verified.
+
+`~/.zshrc` is a home-manager symlink, so the installer cannot edit it and the home-manager
+module is required.
+
+## Verification runs (same throwaway server, 2026-12-13)
+
+| Milestone | Test | Result |
+|---|---|---|
+| M1 | `seq 1 5000`, clean stop, start | Last 4,000 lines and the divider shown before the first prompt; colours kept. `exec zsh` and a nested `zsh` replayed nothing. History held only typed commands. |
+| M2 | `cd`, start `sleep 300`, `kill -9` within 2 s, start | Pane back in the new directory with its scrollback, printed once. Found and fixed: the hangup ran `precmd`, which erased the "running" marker. |
+| M3 | Loop printing a timestamp every 0.2 s, `kill -9` | Kill at 17:21:56.1; last replayed line captured at 17:21:54.98: about 1.2 s lost. Daemon followed the new server in under 1 s and did not write before the shell replayed. |
+| M3 | Five panes each running that loop, 20 s | 17 captures per pane (one per ~1.2 s). Capture time: median 99 ms, max 133 ms. CPU over the 20 s: daemon 0.64 s, Rex server 2.26 s. The `rex` processes spawned per capture were not measured. |
+| M4 | `sleep 600` running, `kill -9`, start | Command at the prompt, not run. |
+| M4 | `tmux -L … attach -t spike` running, `kill -9`, start | Pane attached to the session again by itself. |
+| M4 | A function named `zed` running, `kill -9`, start | Scrollback only; nothing at the prompt. |
+| M5 | Shell started with `rex` stripped from `PATH` | Hook put `$REX_BIN_DIR` back; `command -v rex` found it. |
+| M5 | `/bin/bash` 3.2 with the bash hook | Saved state replayed once; directory and scrollback saved at the prompt. |
+| M6 | `install` then `uninstall` in a scratch `HOME` | rc file restored byte for byte; plist passes `plutil -lint`. The launchd agent was not loaded. |
+
+## After the code review (2026-12-13)
+
+A six-agent review of the first version gave 30 findings (19 confirmed, 10 plausible, 1 refuted).
+The fixes: replay moved from shell code into `rexkeep replay` (package `internal/replay`, under a
+lock, marker written before printing); the daemon waits for a pane's shell to replay before it
+captures; the command is put at the prompt from a one-shot `zle-line-init` widget and only if
+nothing is typed; `auto` and `reattach` apply to one plain command only; tmux attach needs a named
+session and keeps `-L`/`-S`; nested shells are saved by the daemon; closed panes are deleted
+after a grace period.
+
+Rerun on the throwaway server after the fixes, three panes, `kill -9` at 17:51:48:
+
+| Pane | Result |
+|---|---|
+| `seq 1 300`, then `sleep 600` running | Scrollback and one divider; `sleep 600` at the prompt, not run; directory restored. `exec zsh` afterwards replayed nothing. |
+| `tmux -L … attach -t spike` running | Attached again by itself. |
+| Loop printing a timestamp every 0.2 s | Last replayed line stamped 17:51:48; the loop command at the prompt, not run. |
+| State written by the first version (clean stop) | Replayed once by the new code. |
+
+The first rerun failed for the two prompt cases: `autoload +X add-zle-hook-widget` returns 1
+when the function is already loaded, so the widget was never registered. Fixed by dropping `+X`.
+Daemon followed each new server in about 0.6 s. Unit tests pass (install, policy, replay,
+sanitize); `nix build` of the package passes.
+
+The bash hook was rechecked for saving only (directory and scrollback at the prompt). The Home
+Manager module was evaluated in a throwaway configuration (hook first in the generated `.zshrc`,
+launchd agent, policy file) but never activated.
+
+Not yet verified: bash replay after the rewrite; activating the Home Manager module;
+the order of rc output and Rex's resume job in a pane where Rex resumes an
+agent; the 20-pane case; anything on the live server; Linux.

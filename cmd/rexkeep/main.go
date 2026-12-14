@@ -1,0 +1,467 @@
+// Command rexkeep saves what Rex does not restore after a server restart.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"os/exec"
+
+	"rexkeep/internal/daemon"
+	"rexkeep/internal/install"
+	"rexkeep/internal/policy"
+	"rexkeep/internal/replay"
+	"rexkeep/internal/rexcli"
+	"rexkeep/internal/save"
+	"rexkeep/internal/state"
+	"rexkeep/shell"
+)
+
+const usage = `usage: rexkeep <command>
+
+  snap [BLOCK]   save the scrollback of BLOCK (default: $REX_BLOCK)
+  daemon         keep panes with a running command saved; runs until stopped
+  replay [BLOCK] print what an earlier server run saved (the shell hook runs this)
+  status         show what is saved for each pane
+  policy CMD     print what a restore does with CMD: a class, then the command
+  doctor         check the setup and say what is wrong
+  install        install the shell hooks and the background daemon
+  uninstall      remove them; --purge also deletes saved state
+  hook SHELL     print the hook for zsh or bash
+  state-dir      print the directory rexkeep keeps its state in
+
+environment:
+  REXKEEP_DISABLE=1    do nothing
+  REXKEEP_STATE_DIR    state directory
+  REXKEEP_REX          path of the rex binary
+  REXKEEP_SERVER       server address, passed to rex as -S
+  REXKEEP_LOG=debug    daemon log level
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	var err error
+	switch os.Args[1] {
+	case "snap":
+		err = snap(os.Args[2:])
+	case "daemon":
+		err = runDaemon()
+	case "replay":
+		err = runReplay(os.Args[2:])
+	case "status":
+		err = status()
+	case "policy":
+		err = runPolicy(os.Args[2:])
+	case "doctor":
+		err = doctor()
+	case "install", "uninstall":
+		err = runInstall(os.Args[1], os.Args[2:])
+	case "hook":
+		err = printHook(os.Args[2:])
+	case "state-dir":
+		var d string
+		if d, err = state.Dir(); err == nil {
+			fmt.Println(d)
+		}
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "rexkeep:", err)
+		os.Exit(1)
+	}
+}
+
+func snap(args []string) error {
+	if os.Getenv("REXKEEP_DISABLE") != "" {
+		return nil
+	}
+	block := os.Getenv("REX_BLOCK")
+	if len(args) > 0 {
+		block = args[0]
+	}
+	if block == "" {
+		return errors.New("no block: pass one or run inside a Rex pane")
+	}
+	root, err := state.Dir()
+	if err != nil {
+		return err
+	}
+	cli, err := rexcli.New()
+	if err != nil {
+		return err
+	}
+	// Called from a prompt, so the pane is not showing a full-screen program.
+	_, err = save.Block(context.Background(), cli, root, block, "prompt", false)
+	return err
+}
+
+func runDaemon() error {
+	if os.Getenv("REXKEEP_DISABLE") != "" {
+		return errors.New("REXKEEP_DISABLE is set")
+	}
+	level := slog.LevelInfo
+	if strings.EqualFold(os.Getenv("REXKEEP_LOG"), "debug") {
+		level = slog.LevelDebug
+	}
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return daemon.Run(ctx, daemon.Defaults, log)
+}
+
+func status() error {
+	root, err := state.Dir()
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "blocks"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	fmt.Println("state:", root)
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "BLOCK\tHOOK\tSAVED\tAGE\tSIZE\tSOURCE\tRUNNING\tDIRECTORY")
+	for _, e := range entries {
+		dir := filepath.Join(root, "blocks", e.Name())
+		gen := "live"
+		if _, err := os.Stat(filepath.Join(dir, gen)); err != nil {
+			gen = "restored"
+		}
+		var m struct {
+			CapturedAt time.Time `json:"captured_at"`
+			Bytes      int       `json:"bytes"`
+			Source     string    `json:"source"`
+		}
+		age, size := "-", "-"
+		if data, err := os.ReadFile(filepath.Join(dir, gen, "meta.json")); err == nil && json.Unmarshal(data, &m) == nil {
+			age = time.Since(m.CapturedAt).Round(time.Second).String()
+			size = fmt.Sprintf("%.1f kB", float64(m.Bytes)/1024)
+		}
+		hook := "no"
+		if _, ok := state.Hook(dir, time.Time{}); ok {
+			hook = "yes"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.Name(), hook, gen, age, size, m.Source,
+			line(filepath.Join(dir, gen, "running")), line(filepath.Join(dir, gen, "cwd")))
+	}
+	return w.Flush()
+}
+
+// line returns the first line of a small state file, or "-".
+func line(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "-"
+	}
+	s, _, _ := strings.Cut(string(data), "\n")
+	if len(s) > 40 {
+		s = s[:37] + "..."
+	}
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// policyFile returns the user's rules file.
+func policyFile() string {
+	if p := os.Getenv("REXKEEP_POLICY"); p != "" {
+		return p
+	}
+	dir := os.Getenv("XDG_CONFIG_HOME")
+	if !filepath.IsAbs(dir) {
+		home, _ := os.UserHomeDir()
+		dir = filepath.Join(home, ".config")
+	}
+	return filepath.Join(dir, "rexkeep", "policy")
+}
+
+// decide returns what a restore does with a command that was running:
+// "prefill", "auto" or "none", and the command to do it with.
+func decide(cmdline string) (action, command string) {
+	cmdline = strings.TrimSpace(cmdline)
+	var user []policy.Rule
+	if f, err := os.Open(policyFile()); err == nil {
+		user, err = policy.Parse(f)
+		f.Close()
+		if err != nil {
+			// A broken rules file must not run anything: fall back to built-ins.
+			fmt.Fprintf(os.Stderr, "rexkeep: %s: %v\n", policyFile(), err)
+			user = nil
+		}
+	}
+	switch policy.Classify(cmdline, user) {
+	case policy.Prefill:
+		return "prefill", cmdline
+	case policy.Auto:
+		return "auto", cmdline
+	case policy.Reattach:
+		if attach, ok := policy.Attach(cmdline, sessionExists); ok {
+			return "auto", attach
+		}
+		return "prefill", cmdline
+	}
+	return "none", ""
+}
+
+// runPolicy prints the decision for a command, on two lines.
+func runPolicy(args []string) error {
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
+	action, out := decide(strings.Join(args, " "))
+	fmt.Println(action)
+	fmt.Println(out)
+	return nil
+}
+
+// runReplay prints the scrollback an earlier server run saved for a pane to
+// the terminal, and prints on stdout, for the shell hook, one "verb<TAB>text"
+// line per thing left to restore: the directory and the running command.
+//
+// A failure exits non-zero with the saved state untouched; the hook then
+// neither replays nor saves, and the daemon looks after the pane.
+func runReplay(args []string) error {
+	if os.Getenv("REXKEEP_DISABLE") != "" {
+		return nil
+	}
+	block := os.Getenv("REX_BLOCK")
+	if len(args) > 0 {
+		block = args[0]
+	}
+	root, err := state.Dir()
+	if err != nil {
+		return err
+	}
+	dir, err := state.BlockDir(root, block)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(dir); err != nil {
+		return nil // nothing saved for this pane
+	}
+	cli, err := rexcli.New()
+	if err != nil {
+		return err
+	}
+	var who struct {
+		InstanceID  string    `json:"instance_id"`
+		StartedAt   time.Time `json:"started_at"`
+		APIRevision int       `json:"api_revision"`
+	}
+	if err := cli.JSON(context.Background(), &who, "whoami", "--json"); err != nil {
+		return err
+	}
+	if who.InstanceID == "" || who.StartedAt.IsZero() {
+		return errors.New("the server did not say which run this is")
+	}
+	tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer tty.Close()
+	srv := replay.Server{
+		Instance: who.InstanceID, Started: who.StartedAt,
+		APIOK: who.APIRevision <= daemon.TestedAPI || os.Getenv("REXKEEP_ALLOW_UNTESTED_API") != "",
+	}
+	res, err := replay.Run(dir, srv, tty)
+	if err != nil {
+		return err
+	}
+	if res.Cwd != "" && !strings.ContainsAny(res.Cwd, "\t\n") {
+		fmt.Printf("cd\t%s\n", res.Cwd)
+	}
+	if res.Running != "" {
+		if action, cmd := decide(res.Running); action != "none" && cmd != "" && !strings.ContainsAny(cmd, "\n\r") {
+			fmt.Printf("%s\t%s\n", action, cmd)
+		}
+	}
+	return nil
+}
+
+// sessionExists asks tmux or zellij whether a session is still running.
+func sessionExists(program string, global []string, name string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	switch program {
+	case "tmux":
+		args := append(append([]string{}, global...), "has-session")
+		if name != "" {
+			args = append(args, "-t", "="+name)
+		}
+		return exec.CommandContext(ctx, "tmux", args...).Run() == nil
+	case "zellij":
+		// Not --short: the full listing marks sessions that have exited and
+		// could only be resurrected, which is not the same as still running.
+		out, err := exec.CommandContext(ctx, "zellij", "list-sessions", "--no-formatting").Output()
+		if err != nil {
+			return false
+		}
+		for _, l := range strings.Split(string(out), "\n") {
+			f := strings.Fields(l)
+			if len(f) > 0 && f[0] == name && !strings.Contains(l, "EXITED") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func printHook(args []string) error {
+	if len(args) == 1 {
+		switch args[0] {
+		case "zsh":
+			fmt.Print(shell.Zsh)
+			return nil
+		case "bash":
+			fmt.Print(shell.Bash)
+			return nil
+		}
+	}
+	return errors.New("usage: rexkeep hook zsh|bash")
+}
+
+func runInstall(verb string, args []string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if resolved, err := filepath.EvalSymlinks(bin); err == nil {
+		bin = resolved
+	}
+	root, err := state.Dir()
+	if err != nil {
+		return err
+	}
+	o := install.Options{Home: home, Bin: bin, StateDir: root, Out: os.Stdout}
+	for _, a := range args {
+		switch a {
+		case "--no-daemon":
+			o.NoDaemon = true
+		case "--purge":
+			o.Purge = true
+		default:
+			return fmt.Errorf("unknown option %q", a)
+		}
+	}
+	if verb == "uninstall" {
+		return install.Uninstall(o)
+	}
+	if err := install.Install(o); err != nil {
+		return err
+	}
+	fmt.Println("done. Panes pick the hook up when their shell next starts; run \"rexkeep doctor\" to check.")
+	return nil
+}
+
+// doctor prints one line per check. It changes nothing.
+func doctor() error {
+	ok := func(good bool, what, detail string) {
+		mark := "ok  "
+		if !good {
+			mark = "FAIL"
+		}
+		fmt.Printf("%s  %-28s %s\n", mark, what, detail)
+	}
+	root, err := state.Dir()
+	if err != nil {
+		return err
+	}
+	fmt.Println("state:", root)
+	if _, err := os.Stat(filepath.Join(root, "disabled")); err == nil {
+		ok(false, "enabled", "the file \"disabled\" is present; nothing is saved or replayed")
+	}
+
+	cli, err := rexcli.New()
+	if err != nil {
+		ok(false, "rex binary", err.Error())
+		return nil
+	}
+	ok(true, "rex binary", cli.Bin)
+
+	_, lookErr := exec.LookPath("rex")
+	ok(lookErr == nil, "rex on PATH", "needed by Rex's own agent hooks; without it Claude Code and Codex are not resumed")
+
+	ctx := context.Background()
+	var who struct {
+		InstanceID  string `json:"instance_id"`
+		APIRevision int    `json:"api_revision"`
+		RexVersion  string `json:"rex_version"`
+	}
+	if err := cli.JSON(ctx, &who, "whoami", "--json"); err != nil {
+		ok(false, "server", "not reachable: "+err.Error())
+		return nil
+	}
+	ok(true, "server", fmt.Sprintf("Rex %s, API revision %d", who.RexVersion, who.APIRevision))
+	ok(who.APIRevision <= daemon.TestedAPI, "API revision tested", fmt.Sprintf("rexkeep was tested up to revision %d; above it, replay turns itself off", daemon.TestedAPI))
+
+	ok(daemonRunning(root), "daemon running", "covers panes with a running command; start it with \"rexkeep install\" or \"rexkeep daemon\"")
+
+	if b := os.Getenv("REX_BLOCK"); b != "" {
+		dir, err := state.BlockDir(root, b)
+		_, hooked := state.Hook(dir, time.Time{})
+		ok(err == nil && hooked, "hook in this pane", "the shell hook is loaded in the pane running this command (with ZDOTDIR set, zsh reads $ZDOTDIR/.zshrc)")
+		if os.Getenv("TMUX")+os.Getenv("ZELLIJ")+os.Getenv("STY") != "" {
+			fmt.Println("info  this shell is inside tmux, zellij or screen, where the hook stays off")
+		}
+
+		var rec struct {
+			Records []json.RawMessage `json:"records"`
+		}
+		if err := cli.BlockCall(ctx, b, "program_resume_records", struct{}{}, &rec); err == nil {
+			fmt.Printf("info  %-28s %d (an agent running in this pane should have one)\n", "resume records, this pane", len(rec.Records))
+		}
+	} else {
+		fmt.Println("info  not inside a Rex pane; pane checks skipped")
+	}
+	if p := policyFile(); true {
+		if f, err := os.Open(p); err == nil {
+			_, perr := policy.Parse(f)
+			f.Close()
+			ok(perr == nil, "policy file", fmt.Sprintf("%s %v", p, errText(perr)))
+		}
+	}
+	return nil
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return "- " + err.Error()
+}
+
+// daemonRunning reports whether a daemon holds the state directory's lock.
+func daemonRunning(root string) bool {
+	f, err := os.OpenFile(filepath.Join(root, "daemon.lock"), os.O_RDWR, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return true
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
+}
