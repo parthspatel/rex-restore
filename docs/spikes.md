@@ -322,8 +322,14 @@ A review of those fixes (13 findings: 5 medium, 8 low; all confirmed). Fixed: va
 `eval` after a word that only looks like a shell (`SHELL=/bin/bash eval …`), assignments
 behind a wrapper's option value (`sudo -u deploy A=$(…) cmd`), the command behind `repeat N`
 and `coproc`, a brace expansion that starts its word, image digests and directory lists
-taken for addresses with a password, `for((` and the like in bash, and a late note without
-a start time for state that names its run.
+taken for addresses with a password, and `for((` and the like in bash.
+
+A last pass over that (8 findings: 3 medium, 5 low). Fixed: an `env` option with its value
+attached before `-S` (`env -uTMP -S …`), env's `-L` and `-U`, the rest of a word after a
+nested substitution (`$(dirname $(pwd))/code`), and the address check, which had been
+narrowed too far: a domain with a dot, a password that starts with a slash and a `sha256:`
+that is no digest are refused again, while directory lists and images with a full digest
+pass. The late-note rule was taken back to the cautious side (below).
 
 Left as they are, known:
 
@@ -331,9 +337,14 @@ Left as they are, known:
   that start, also when the state names its run. With two servers on one state directory
   that holds a command that did live long (one Enter, at each restart for which the other
   server's note is the latest).
-- State that names no run (a pane the daemon never wrote a capture for while its command
-  ran) is not vouched for by a note the daemon wrote after the next server was up: after a
-  restart faster than the daemon notices, such a command is held.
+- A note the daemon wrote after the next server was up vouches for no life, whether the
+  state names its run or not: the end it could give is the new server's start, a time at
+  which nobody saw the old one alive. After a restart faster than the daemon notices, a
+  command that left no stamp of its own is held (one Enter).
+- bash: a line kept out of the history is taken for the history's last line when that is a
+  loop or the like and holds the command's text anywhere (` top` after
+  `for ((;;)); do top -l1; done`). bash prints the command it runs with its own spacing, so
+  the two are compared without blanks, and word ends are lost.
 - A shell that replaces itself before its first prompt (`exec zsh` at the end of a startup
   file) takes its baseline as a shell that carries the pane's own exports: a startup file's
   value over direnv's is then saved as the pane's. Telling it from `exec zsh` typed in a

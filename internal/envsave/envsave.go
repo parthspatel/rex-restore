@@ -154,8 +154,7 @@ func ValidValue(v string) bool {
 		if scheme.MatchString(el) {
 			continue
 		}
-		// "app:1.2@sha256:..." is an image with its digest.
-		if at := bareUserinfo.FindStringIndex(el); at != nil && !strings.HasPrefix(el[at[1]:], "sha256:") {
+		if hasBareUserinfo(el) {
 			return false
 		}
 	}
@@ -200,11 +199,34 @@ var userinfo = regexp.MustCompile(`://[^/@\s]+@|://[^/@\s]*:[^@\s]*@`)
 var scheme = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
 
 // bareUserinfo is user:password@host without a scheme in front.
-// The user may be "DOMAIN/user", with one slash and no dot before it, and
-// the password does not start with a slash: lists of directories
-// ("/usr/bin:/opt/python@3/bin", "lib/x:/opt/jdk@17/lib") and images
-// ("ghcr.io/org/app:1.2@...") are no addresses.
-var bareUserinfo = regexp.MustCompile(`^(//+)?([^/@\s:.]+/[^/@\s:]+|[^/@\s:]+)?:[^/@\s][^@\s]*@`)
+// The user may be "DOMAIN/user".
+var bareUserinfo = regexp.MustCompile(`^(//+)?([^@\s:]*):([^@\s]+)@`)
+
+var digest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// hasBareUserinfo reports whether one element of a value reads as
+// user:password@host. Read as that too, but let through: a list of
+// directories ("/usr/bin:/opt/python@3/bin", "lib/x:/opt/jdk@17/lib") and
+// an image with its digest ("org/app:1.2@sha256:...").
+func hasBareUserinfo(el string) bool {
+	m := bareUserinfo.FindStringSubmatchIndex(el)
+	if m == nil {
+		return false
+	}
+	user, pass, rest := el[m[4]:m[5]], el[m[6]:m[7]], el[m[1]:]
+	slashes := m[3] - m[2] // the "//" in front, if any
+	switch {
+	case digest.MatchString(rest):
+		return false
+	case slashes > 0:
+		return true
+	case strings.HasPrefix(user, "/") || strings.HasPrefix(user, "./") || strings.HasPrefix(user, "../") || strings.HasPrefix(user, "~"):
+		return false // the first of a list of directories
+	case strings.HasPrefix(pass, "/") && (user == "." || user == ".." || strings.Contains(user, "/")):
+		return false // a relative directory, then an absolute one
+	}
+	return true
+}
 
 // secretAssign is a password given by name inside a value: a query string
 // (?password=...) or a connection string (Password=...;).

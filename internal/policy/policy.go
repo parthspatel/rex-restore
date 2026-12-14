@@ -312,6 +312,12 @@ func parts(cmdline string) []string {
 				// further substitutions in it count as anywhere else.
 				c = ' '
 				value = value || own && len(subst) == 0
+				// Where nothing stands before it in its command (the
+				// inner of "$(dirname $(pwd))/code" has just ended one),
+				// a word is put there: the rest is no program.
+				if text := b.String(); strings.TrimSpace(text[strings.LastIndexByte(text, '\n')+1:]) == "" {
+					b.WriteString("_")
+				}
 			}
 		case value && len(subst) == 0 && (c == ' ' || c == '\t'):
 			// The assignment's value ends here; a command follows.
@@ -582,6 +588,24 @@ func rawWords(command string) []string {
 // scriptShells run the word after -c as a command line.
 var scriptShells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "fish": true, "su": true}
 
+// envValueNext reports whether w is a bundle of env's options whose last
+// letter takes the next word as its value ("-u", "-iu"). In "-uTMP" and
+// "-C/data" the value is attached: the first such letter takes the rest.
+func envValueNext(w string) bool {
+	if !strings.HasPrefix(w, "-") || strings.HasPrefix(w, "--") {
+		return false
+	}
+	for k := 1; k < len(w); k++ {
+		switch w[k] {
+		case 'S':
+			return false // a script, dealt with as one
+		case 'u', 'C', 'P', 'a', 'L', 'U':
+			return k == len(w)-1
+		}
+	}
+	return false
+}
+
 // longScript is the script of a "--command=script" option, or empty.
 func longScript(w string) string {
 	for _, opt := range []string{"--command=", "--session-command=", "--init-command="} {
@@ -698,8 +722,7 @@ func scripts(part string) []string {
 				out = append(out, f[i+1])
 				consumed = i + 1
 			}
-		case env && i+1 < len(f) && (w == "--unset" || w == "--chdir" || w == "--argv0" ||
-			short(w, "uCPa") && strings.ContainsAny(w[len(w)-1:], "uCPa")):
+		case env && i+1 < len(f) && (w == "--unset" || w == "--chdir" || w == "--argv0" || envValueNext(w)):
 			consumed = i + 1 // the option's value
 		case env && !option(w) && !isAssignment(w):
 			// The command env runs: from here on the options are its own

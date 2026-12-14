@@ -103,11 +103,12 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 			died = time.Time{}
 		case began.IsZero():
 		default:
-			// Seen late, the end is this run's start only on the word that
-			// the noted run came before this one. A server beside this one
-			// would say the same: it may shorten the life, not vouch for it.
-			sure = !slow
+			sure = true
 		}
+		// A note written after this run had started gives this run's start
+		// for the end: a time at which nobody saw the old server alive. It
+		// may shorten a life; it vouches for none, named or not.
+		sure = sure && !slow
 		var end time.Time
 		for _, at := range []time.Time{res.EndedAt, res.SeenAt} {
 			if at.After(srv.Started) {

@@ -493,9 +493,9 @@ func TestGuardCutsALateStampAtTheNextRun(t *testing.T) {
 	}
 }
 
-// The daemon may see the old server gone only after the new one is up. A run
-// that began before this one was over when this one began.
-func TestGuardKeepsANoteDatedAfterTheNewStart(t *testing.T) {
+// The daemon may see the old server gone only after the new one is up. Such
+// a note vouches for no life: when the old server went is not known.
+func TestGuardDoesNotVouchOnANoteDatedAfterTheNewStart(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "blocks", "b")
 	os.MkdirAll(dir, 0o700)
@@ -507,13 +507,20 @@ func TestGuardKeepsANoteDatedAfterTheNewStart(t *testing.T) {
 	if ok, _ := DefaultGuard.Allow(dir, res, run2, 1); ok {
 		t.Error("started on a late note that may be of another server")
 	}
+	// Nor where it does: the end it gives is this run's start, and nobody
+	// saw the old server alive then.
 	os.Remove(ledgerPath(dir))
 	res.Run = run1.Instance
-	if ok, why := DefaultGuard.Allow(dir, res, run2, 1); !ok {
-		t.Errorf("held although the server lived 10 min: %s", why)
+	if ok, _ := DefaultGuard.Allow(dir, res, run2, 1); ok {
+		t.Error("started on a late note: the time it vouches for was not witnessed")
 	}
-	// Without its start, and for state that names no run, the note may be
-	// of a server beside this one.
+	// A pane stamp from before the new start still counts, with the note.
+	os.Remove(ledgerPath(dir))
+	stamped := res
+	stamped.EndedAt = start.Add(9 * time.Minute)
+	if ok, why := DefaultGuard.Allow(dir, stamped, run2, 1); !ok {
+		t.Errorf("held although the pane's own stamp shows 9 min: %s", why)
+	}
 	os.Remove(ledgerPath(dir))
 	res.Run = ""
 	NoteServerEnd(root, run1.Instance, time.Time{}, run2.Started.Add(3*time.Second))
@@ -562,17 +569,16 @@ func TestSettleCarriesTheRunOfTheCommand(t *testing.T) {
 	}
 }
 
-// From a review: a note seen late that does not say when its run began
-// still vouches for state that names that very run.
-func TestGuardLateNoteWithoutAStartVouchesForItsNamedRun(t *testing.T) {
+// The same for a late note that does not say when its run began.
+func TestGuardLateNoteWithoutAStartVouchesForNothing(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "blocks", "b")
 	os.MkdirAll(dir, 0o700)
 	res := ranFor("k9s", run2.Started.Add(-3*time.Hour), 0)
 	res.Run = run1.Instance
 	NoteServerEnd(root, run1.Instance, time.Time{}, run2.Started.Add(50*time.Millisecond))
-	if ok, why := DefaultGuard.Allow(dir, res, run2, 1); !ok {
-		t.Errorf("held although its named run lived 3 h: %s", why)
+	if ok, _ := DefaultGuard.Allow(dir, res, run2, 1); ok {
+		t.Error("a named state was vouched for by a late note")
 	}
 	os.Remove(ledgerPath(dir))
 	res.Run = ""

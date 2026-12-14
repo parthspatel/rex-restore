@@ -421,6 +421,14 @@ func TestNeverInsideScripts(t *testing.T) {
 		`time repeat 3 eval "git push"`:                                None,
 		`tail -f {app,db}/open`:                                        Prefill,
 		`watch ls {blue,green}/code`:                                   Prefill,
+		`env -uTMP -S 'git push origin main'`:                          None,
+		`env -C/data -S 'rm -rf build'`:                                None,
+		`env -L deploy -S 'git push'`:                                  None,
+		`env -U deploy --split-string='rm -rf build'`:                  None,
+		`cd $(dirname $(pwd))/code && npm run dev`:                     Prefill,
+		`tail -f $(dirname $(pwd))/logs/open`:                          Prefill,
+		`tail -f ${LOG:-${HOME}}/open`:                                 Prefill,
+		`echo $(echo $(git push))/x; sleep 5`:                          None,
 		`env -u FOO -S "git push"`:                                     None,
 		// From the last review: quotes and further substitutions in the
 		// rest of such a word, and a ")" that closes no substitution.
