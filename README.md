@@ -81,6 +81,8 @@ starts:
   every command started shortly before it is treated alike.
 - If nothing shows how long the command ran (power loss, a killed shell, no daemon), it is
   treated the same way. This costs one Enter.
+- A program that is slow to exit when its terminal goes away notes its end late. Where the
+  daemon saw the server stop, that moment counts instead.
 - If the server has started three times in five minutes, nothing is run by itself.
 
 A command that was put at the prompt and not yet run is offered again after the next restart.
@@ -108,14 +110,19 @@ Rules match the program and the words after it. Two things are seen through when
   prompt. `rexkeep doctor` lists options of your kubectl that are not known.
 - **Aliases** (zsh). The hook records the line as you typed it and as zsh expanded it, and a
   rule may match either: `k logs -f api` with `alias k=kubectl` runs again like
-  `kubectl logs -f api`, and `gp` with `alias gp='git push'` is never offered again. `none`
-  and `resume` win whichever form they match. What is put at the prompt or run is always the
-  line you typed.
+  `kubectl logs -f api`, and `gp` with `alias gp='git push'` is never offered again. What is
+  put at the prompt or run is always the line you typed.
 
-A command that runs again because of what its alias stood for is checked once more in the new
-shell: if the alias is gone or now expands to something else, the line is put at the prompt
-with a note and not run. Shell functions are not looked into: for a function `kl`, add a rule
-`auto kl`.
+`none` and `resume` win wherever they match: in either form, in the middle of a list or a
+pipeline (`git push && npm run dev` is not offered again), behind `sudo -u x`, `\rm` or
+`'rm'`. For `auto` it is the other way round, and everything has to fit: the expanded form
+must match an `auto` rule itself (with `alias kubectl=kubecolor`, add `auto kubecolor logs`),
+and a wrapper option rexkeep does not know (`sudo --weird k9s`) makes the line a prefill.
+
+A command that runs by itself is checked once more in the new shell: the line must still
+expand to exactly what it expanded to when it was recorded. If an alias in it is gone, new or
+changed, the line is put at the prompt with a note and not run. Shell functions are not looked
+into: for a function `kl`, add a rule `auto kl`.
 
 `rexkeep policy -- <command>` prints what a command would get;
 `rexkeep policy --expanded '<expanded>' -- <command>` does so for an aliased line.
@@ -132,18 +139,23 @@ the prompt or runs it:
 `CLOUDSDK_COMPUTE_ZONE`, `DOCKER_CONTEXT`.
 
 - **More names** go in `~/.config/rexkeep/env`, one per line (Home Manager: `env`). Exact
-  names only. `PATH`, `HOME` and other names the shell depends on are refused, and so are
-  names that look like credentials (`*TOKEN*`, `*SECRET*`, `*_KEY`, …): saved state is a plain
-  file.
+  names only. `PATH`, `HOME`, `LANG`, `LC_*` and other names the shell depends on are refused,
+  and so are names that look like credentials (`*TOKEN*`, `*SECRET*`, `*_KEY`, `*_URL`,
+  `*_PAT`, …) and values with a password in an address: saved state is a plain file. A bad
+  line is skipped and reported by `rexkeep doctor`; the rest of the file still counts.
 - **Only what the pane changed is saved.** The values at the shell's first prompt are the
   baseline; a variable is saved while it differs from that. A value from `.zshrc` is not
   frozen into restored panes.
-- **direnv keeps its own.** A value direnv has set for a directory is not saved, and is not
-  replaced on restore.
+- **Unset counts too.** A variable `.zshrc` sets and the pane unset is unset again.
+- **direnv keeps its own.** What is saved is the pane's value underneath whatever direnv has
+  set for the current directory, and on restore direnv's value is not replaced. If the pane
+  had overridden a variable direnv sets, the override is not put back: the pane's command is
+  then put at the prompt with the reason, not run.
 - **A value is set, never run.** `$(…)` and backticks in a value stay text.
 - **If a variable cannot come back** (a `KUBECONFIG` whose files are gone, a name the shell
-  has made read-only), the pane's command is put at the prompt with the reason and is not run
-  by itself: it could reach another cluster than before.
+  has made read-only), the pane says so in a dim line under the restored output, and its
+  command is put at the prompt and is not run by itself, at this restart or the next: it
+  could reach another cluster than before.
 - **Python environments** are off by default. With `REXKEEP_ACTIVATE_VENV=1` (Home Manager:
   `activateVenv`), a pane that had a virtual environment active gets it activated again by
   sourcing its `bin/activate`. Without it, such a pane's command is not run by itself.

@@ -444,8 +444,18 @@ func TestHousekeepAsksAgainAfterAFailedList(t *testing.T) {
 	if len(d.closed) != 2 {
 		t.Fatalf("after a failed list, %d closed blocks are remembered, want 2", len(d.closed))
 	}
+	// It does not ask again at once: each question costs several processes.
+	asked := f.rex.Ran("ls --json")
 	f.sessions(blockB)
 	d.housekeep(context.Background())
+	if n := f.rex.Ran("ls --json"); asked != 1 || n != asked {
+		t.Fatalf("asked again right after a failure (%d calls, was %d)", n, asked)
+	}
+	clk.advance(d.cfg.CloseGrace)
+	d.housekeep(context.Background())
+	if n := f.rex.Ran("ls --json"); n != asked+1 {
+		t.Fatalf("did not ask again after the pause (%d calls)", n)
+	}
 	if _, err := os.Stat(f.dir(blockA)); !os.IsNotExist(err) {
 		t.Error("the closed block's state was never deleted")
 	}

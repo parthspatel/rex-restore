@@ -90,7 +90,7 @@ func TestAutoOnlyForOneSimpleCommand(t *testing.T) {
 	cases := map[string]Class{
 		"k9s -n prod":                          Auto,
 		"terraform apply -auto-approve && k9s": Prefill,
-		"rm -rf build; k9s":                    Prefill,
+		"rm -rf build; k9s":                    None,
 		"k9s | tee log":                        Prefill,
 		"k9s > out":                            Prefill,
 		"k9s $(cat ctx)":                       Prefill,

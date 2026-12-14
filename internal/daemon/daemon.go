@@ -81,6 +81,7 @@ type daemon struct {
 	blocks    map[string]*block
 	closed    map[string]time.Time // panes that closed, and when
 	recheck   map[string]bool      // closed panes that have shown signs of life since
+	askAfter  time.Time            // no question about closed panes before this
 	srv       replay.Server
 	seen      time.Time // when this daemon first saw the current server run
 	collected bool
@@ -203,6 +204,11 @@ func (d *daemon) follow(ctx context.Context, who whoami) {
 		case line, ok := <-events:
 			if !ok {
 				d.log.Info("event stream ended", "instance", who.InstanceID)
+				// The moment the server went away, as closely as anyone
+				// sees it. The guard on auto-run uses it: a pane's own
+				// note of its end can be late by as long as its program
+				// took to exit.
+				_ = replay.NoteServerEnd(d.root, who.InstanceID, d.now())
 				return
 			}
 			d.handle(line)
@@ -284,7 +290,9 @@ func (d *daemon) housekeep(ctx context.Context) {
 			look = append(look, id)
 		}
 	}
-	d.recheck = map[string]bool{}
+	if !now.Before(d.askAfter) {
+		d.recheck = map[string]bool{}
+	}
 	collect := !d.collected && now.Sub(d.seen) >= d.cfg.ClaimTimeout
 	if collect {
 		d.collected = true
@@ -296,8 +304,14 @@ func (d *daemon) housekeep(ctx context.Context) {
 	// that moved to another session was closed in the old one and is still
 	// there. Without an answer, nothing is deleted and nothing forgotten:
 	// the block stays on the list and is asked about again.
-	if len(gone)+len(look) > 0 {
-		if present, ok := d.list(ctx); ok {
+	if len(gone)+len(look) > 0 && !now.Before(d.askAfter) {
+		present, ok := d.list(ctx)
+		if !ok {
+			// Not on every tick: each question starts several rex
+			// processes and holds up the event loop.
+			d.askAfter = now.Add(d.cfg.CloseGrace)
+		}
+		if ok {
 			for _, id := range append(gone, look...) {
 				if present[strings.TrimPrefix(id, "block:")] {
 					d.mu.Lock()

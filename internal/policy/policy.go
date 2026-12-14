@@ -85,36 +85,120 @@ none rm
 none git push
 `)
 
-// wrappers are words in front of a command that do not name the program.
-var wrappers = map[string]bool{
-	"command": true, "exec": true, "builtin": true, "noglob": true, "nocorrect": true,
-	"time": true, "nohup": true, "nice": true, "env": true, "sudo": true, "doas": true,
+// wrapper describes a word in front of a command that does not name the
+// program: which of its options take a value, which are known to take none,
+// and how many arguments of its own come before the command.
+type wrapper struct {
+	values map[string]bool
+	plain  map[string]bool
+	args   int
+}
+
+func set(words ...string) map[string]bool {
+	m := map[string]bool{}
+	for _, w := range words {
+		m[w] = true
+	}
+	return m
+}
+
+var wrappers = map[string]wrapper{
+	"command": {plain: set("-p")}, "builtin": {}, "noglob": {}, "nocorrect": {},
+	"exec":       {values: set("-a"), plain: set("-c", "-l")},
+	"time":       {values: set("-o", "-f"), plain: set("-p", "-l")},
+	"nohup":      {},
+	"nice":       {values: set("-n")},
+	"env":        {values: set("-u", "-C", "-S", "-P"), plain: set("-i", "-")},
+	"sudo":       {values: set("-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-r", "-t"), plain: set("-E", "-H", "-n", "-S", "-k", "-b", "-A")},
+	"doas":       {values: set("-u", "-C"), plain: set("-n")},
+	"caffeinate": {values: set("-t", "-w"), plain: set("-d", "-i", "-m", "-s", "-u")},
+	"timeout":    {values: set("-k", "-s"), plain: set("--foreground", "--preserve-status", "-v"), args: 1},
 }
 
 // Words splits a command line into the program's base name and the words
 // after it, skipping leading VAR=value assignments and wrappers such as
-// "command", "sudo" or "time". Of a list such as "cd app && npm run dev" it
-// looks at the last command. It is not a shell parser: quoting is ignored, which is
-// enough to recognise a program and its subcommand.
+// "command", "sudo -u root" or "time". Of a list such as
+// "cd app && npm run dev" it looks at the last command. It is not a shell
+// parser: quoting is ignored apart from a backslash or quotes on the program
+// word itself (\rm, 'rm'), which is enough to recognise a program and its
+// subcommand.
 func Words(cmdline string) []string {
-	fields := strings.Fields(lastCommand(cmdline))
-	wrapped := false
+	w, _ := words(lastCommand(cmdline))
+	return w
+}
+
+// words does the work of Words for one command. sure is false when a wrapper
+// had an option this package does not know: the option may take a value, in
+// which case the word taken for the program is not the program.
+func words(command string) (out []string, sure bool) {
+	fields := strings.Fields(command)
+	sure = true
 	for len(fields) > 0 {
-		w := fields[0]
-		// A flag right after a wrapper belongs to the wrapper: sudo -E, env -i.
-		if wrappers[w] || isAssignment(w) || wrapped && strings.HasPrefix(w, "-") {
-			wrapped = wrapped || wrappers[w]
+		w := unquote(fields[0])
+		if isAssignment(fields[0]) {
 			fields = fields[1:]
 			continue
 		}
-		break
+		wr, ok := wrappers[filepath.Base(w)]
+		if !ok {
+			break
+		}
+		fields = fields[1:]
+		for len(fields) > 0 && strings.HasPrefix(fields[0], "-") {
+			flag, _, joined := strings.Cut(fields[0], "=")
+			switch {
+			case wr.values[flag] && !joined && len(fields) > 1:
+				fields = fields[2:]
+				continue
+			case wr.values[flag] || wr.plain[flag]:
+			case len(flag) > 2 && !strings.HasPrefix(flag, "--") && wr.values[flag[:2]]: // -uroot
+			default:
+				sure = false
+			}
+			fields = fields[1:]
+		}
+		for n := 0; n < wr.args && len(fields) > 0; n++ {
+			fields = fields[1:]
+		}
 	}
 	if len(fields) == 0 {
-		return nil
+		return nil, sure
 	}
-	out := append([]string{filepath.Base(fields[0])}, fields[1:]...)
+	out = append([]string{filepath.Base(unquote(fields[0]))}, fields[1:]...)
+	return out, sure
+}
+
+// unquote removes what people put on a program name to get past an alias or
+// out of habit: a leading backslash, or quotes around the whole word.
+func unquote(w string) string {
+	w = strings.TrimPrefix(w, "\\")
+	if len(w) >= 2 && (w[0] == '\'' || w[0] == '"') && w[len(w)-1] == w[0] {
+		w = w[1 : len(w)-1]
+	}
+	return w
+}
+
+// parts splits a command line into the commands of its lists and pipelines.
+// Quoting is ignored, so text inside quotes is split too; this is used only
+// to look for commands that must never be offered again, where finding one
+// too many is the safe mistake.
+func parts(cmdline string) []string {
+	rest := strings.NewReplacer("&&", "\n", "||", "\n", ";", "\n", "|", "\n", "&", "\n", "(", "\n", ")", "\n", "{", "\n", "}", "\n").Replace(cmdline)
+	var out []string
+	for _, p := range strings.Split(rest, "\n") {
+		f := strings.Fields(p)
+		// Words of a loop or a condition that stand before a command.
+		for len(f) > 0 && leaders[f[0]] {
+			f = f[1:]
+		}
+		if len(f) > 0 {
+			out = append(out, strings.Join(f, " "))
+		}
+	}
 	return out
 }
+
+var leaders = map[string]bool{"do": true, "then": true, "else": true, "elif": true, "if": true, "while": true, "until": true, "!": true}
 
 // keywords start a compound shell construct, which is judged as a whole.
 var keywords = map[string]bool{
@@ -165,44 +249,64 @@ func Classify(cmdline string, user []Rule) Class {
 
 // Decide returns the class for a command. typed is the line as the user
 // entered it; expanded is the same line after the shell expanded its aliases,
-// or empty when that is not known. byExpanded reports that only the expanded
-// form matched a rule, so the class holds only while the alias still means
-// what it meant.
+// or empty when that is not known. check reports that the class lets the
+// line run by itself and that an expansion was recorded: the shell that runs
+// it must make sure the line still expands to exactly that.
 //
 // User rules win over built-in ones; within a set, the rule with the most
-// words wins. A rule that says "none" or "resume" wins for either form: an
-// alias must not hide "git push" from its rule, and a program must not hide
-// behind the name of a harmless one. Otherwise the typed form decides if a
-// rule matches it, and the expanded form if not.
-func Decide(typed, expanded string, user []Rule) (class Class, byExpanded bool) {
+// words wins.
+//
+//   - "none" and "resume" win if they match any command in either form, also
+//     one in the middle of a list or a pipeline: an alias must not hide
+//     "git push" from its rule.
+//   - Otherwise the typed form decides if a rule matches it, and the expanded
+//     form if not.
+//   - "auto" and "reattach" hold only if the form that really ran says so
+//     too (the expanded one, when it is known), if both forms are one plain
+//     command, and if every wrapper option in them is understood.
+func Decide(typed, expanded string, user []Rule) (class Class, check bool) {
 	typed, expanded = strings.TrimSpace(typed), strings.TrimSpace(expanded)
 	if expanded == typed {
 		expanded = ""
 	}
-	ct, mt := classify(typed, user)
-	ce, me := Default, false
+	for _, form := range []string{typed, expanded} {
+		for _, part := range parts(form) {
+			w, _ := words(part)
+			if c, matched := match(w, user); matched && (c == None || c == Resume) {
+				return c, false
+			}
+		}
+	}
+	tw, tsure := words(lastCommand(typed))
+	ct, mt := match(tw, user)
+	if len(tw) == 0 {
+		return None, false
+	}
+	ce, me, esure := Default, false, true
 	if expanded != "" {
-		ce, me = classify(expanded, user)
+		var ew []string
+		ew, esure = words(lastCommand(expanded))
+		ce, me = match(ew, user)
 	}
 	switch {
-	case ct == None || ct == Resume:
-		return ct, false
-	case ce == None || ce == Resume:
-		return ce, false
 	case mt:
 		class = ct
 	case me:
-		class, byExpanded = ce, true
+		class = ce
 	default:
 		return Default, false
 	}
-	// Auto and Reattach run something without asking, and what runs is the
-	// whole line. That is only acceptable when the whole line, in both
-	// forms, is the one command the rule names.
-	if (class == Auto || class == Reattach) && !(Simple(typed) && (expanded == "" || Simple(expanded))) {
-		return Prefill, false
+	if class == Auto || class == Reattach {
+		// What runs is the whole line, without anyone looking at it first.
+		ok := Simple(typed) && tsure
+		if expanded != "" {
+			ok = ok && Simple(expanded) && esure && me && ce == class
+		}
+		if !ok {
+			return Prefill, false
+		}
 	}
-	return class, byExpanded
+	return class, class == Auto && expanded != ""
 }
 
 // Simple reports whether cmdline is a single plain command: no lists, pipes,
@@ -216,18 +320,18 @@ func Simple(cmdline string) bool {
 	return !keywords[first]
 }
 
-// classify returns the class the rules give cmdline, and whether a rule
-// matched. An empty line has class None.
-func classify(cmdline string, user []Rule) (Class, bool) {
-	words := normalize(Words(cmdline))
-	if len(words) == 0 {
-		return None, false
+// match returns the class the rules give a command's words, and whether a
+// rule matched.
+func match(w []string, user []Rule) (Class, bool) {
+	w = normalize(w)
+	if len(w) == 0 {
+		return Default, false
 	}
 	for _, set := range [][]Rule{user, Builtin} {
 		best := -1
 		var class Class
 		for _, r := range set {
-			if len(r.Words) > best && hasPrefix(words, r.Words) {
+			if len(r.Words) > best && hasPrefix(w, r.Words) {
 				best, class = len(r.Words), r.Class
 			}
 		}

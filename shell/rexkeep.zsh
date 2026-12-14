@@ -66,12 +66,16 @@ _rexkeep_put() {
 _rexkeep_expand() {
   REPLY=
   [[ -o aliases ]] || { REPLY=${(j: :)${=1}}; return 0 }
+  [[ $1 == *$'\n'* ]] && return 0
   emulate -L zsh
   setopt aliases
   local body
   { functions[_rexkeep_expanded]=$1 } 2>/dev/null || return 0
   body=${functions[_rexkeep_expanded]-}
   unfunction _rexkeep_expanded 2>/dev/null
+  # One command per line here; preexec joins the lines of its text the same
+  # way, so a line that has become a list does not read like one command.
+  body=${body//$'\n'/; }
   REPLY=${(j: :)${=body}}
 }
 
@@ -92,7 +96,10 @@ _rexkeep_line_init() {
   local -i foreign=${_rexkeep_foreign--1}
   if [[ -n ${_rexkeep_envfail-} && $run != 0 ]]; then
     # The command would start in other surroundings than it was started in.
-    run=0 note="not started automatically: a saved variable could not be set"
+    # Noted like a refusal, so that it holds at the next restart as well,
+    # when nothing may be left to show that the variable is missing.
+    run=0 note="not started automatically: $_rexkeep_envfail"
+    _rexkeep_declined "$cmd"
   fi
   unset _rexkeep_cmd _rexkeep_run _rexkeep_note _rexkeep_foreign _rexkeep_expect _rexkeep_envfail
   [[ -n $cmd ]] || return 0
@@ -115,9 +122,9 @@ _rexkeep_line_init() {
   BUFFER=$cmd
   CURSOR=$#BUFFER
   if [[ $run != 0 && -n $expect ]]; then
-    # The command is to run because of what its alias stood for when it was
-    # recorded. If the alias is gone or stands for something else in this
-    # shell, the line would do something else: show it and leave it.
+    # The command is to run as it read, after alias expansion, when it was
+    # recorded. If an alias in it has appeared, gone or changed since, the
+    # line would do something else in this shell: show it and leave it.
     _rexkeep_expand "$cmd"
     if [[ $REPLY != "${(j: :)${=expect}}" ]]; then
       run=0 note="not started: the alias in this line has changed"
@@ -170,35 +177,47 @@ _rexkeep_arm() {
   add-zle-hook-widget line-init _rexkeep_line_init 2>/dev/null
 }
 
-# Export one saved variable, given as NAME=value. The value is taken as it
-# is: nothing in it is expanded or run. Returns 1 without setting anything
-# when the name is not a plain upper-case one, or when this shell has made the
-# name something an export would break: an array, a read-only or tied
-# parameter, a special one.
+# Export one saved variable, given as NAME=value, or unset one, given as
+# NAME alone. The value is taken as it is: nothing in it is expanded or run.
+# Returns 1 without changing anything when the name is not a plain upper-case
+# one, or when this shell has made the name something an export would break:
+# an array, a read-only or tied parameter, a special one.
 _rexkeep_setenv() {
   emulate -L zsh
   setopt extendedglob
   local name=${1%%=*} value=${1#*=} kind
-  [[ $1 == *=* && $name == [A-Z_][A-Z0-9_]# ]] || return 1
+  [[ $name == [A-Z_][A-Z0-9_]# ]] || return 1
   kind=${(Pt)name-}
   [[ -z $kind || $kind == scalar || $kind == scalar-export ]] || return 1
-  typeset -gx -- "$name=$value"
+  if [[ $1 == *=* ]]; then
+    typeset -gx -- "$name=$value"
+  else
+    unset -- "$name"
+  fi
 }
 
 # At the first prompt: set the saved variables again where a startup file
 # has replaced them since the hook loaded. A value direnv has set for the
-# directory is left alone.
+# directory is left alone, but then the pane is not as it was, and neither
+# is it when a variable cannot be set: the saved command is not run by itself.
 _rexkeep_env_again() {
   emulate -L zsh
   local pair name managed=
   for pair in $_rexkeep_env; do
     name=${pair%%=*}
-    [[ ${(P)name-} == "${pair#*=}" ]] && continue
+    if [[ $pair == *=* ]]; then
+      [[ ${(P)name-} == "${pair#*=}" ]] && continue
+    else
+      [[ -v $name ]] || continue
+    fi
     if [[ -n ${DIRENV_DIFF-} && -z $managed ]]; then
       managed=" ${(j: :)${(f)"$("${REXKEEP_BIN:-rexkeep}" direnv-names 2>/dev/null)"}} "
     fi
-    [[ $managed == *" $name "* ]] && continue
-    _rexkeep_setenv "$pair"
+    if [[ $managed == *" $name "* ]]; then
+      typeset -g _rexkeep_envfail="direnv has set $name for this directory"
+      continue
+    fi
+    _rexkeep_setenv "$pair" || typeset -g _rexkeep_envfail="$name could not be set"
   done
   unset _rexkeep_env
 }
@@ -223,8 +242,10 @@ _rexkeep_replay() {
       expect$'\t'*)  typeset -g _rexkeep_expect="${line#*$'\t'}" ;;
       # Set now, before the rest of .zshrc and before direnv first looks, so
       # that direnv takes it as the value to put back on leaving a directory.
-      env$'\t'*)     _rexkeep_env+=("${line#*$'\t'}")
-                     _rexkeep_setenv "${line#*$'\t'}" || typeset -g _rexkeep_envfail=1 ;;
+      env$'\t'*|unset$'\t'*)
+                     _rexkeep_env+=("${line#*$'\t'}")
+                     _rexkeep_setenv "${line#*$'\t'}" ||
+                       typeset -g _rexkeep_envfail="${${line#*$'\t'}%%=*} could not be set" ;;
       venv$'\t'*)    typeset -g _rexkeep_venv="${line#*$'\t'}" ;;
     esac
   done
@@ -242,8 +263,12 @@ if (( _rexkeep_fresh )) && [[ -d $_rexkeep_dir ]]; then
 fi
 # The outermost shell of a pane takes the baseline of its environment at its
 # first prompt. A shell that replaced itself (exec zsh) keeps the one it has:
-# what the pane exported before is still the pane's own.
-(( _rexkeep_fresh )) && typeset -g _rexkeep_base=1
+# what the pane exported before is still the pane's own. REXKEEP_BASED says
+# that a baseline was taken; it is missing when the shell before this one
+# replaced itself before it reached a prompt.
+if (( _rexkeep_fresh )) || [[ ${REXKEEP_BASED-} != "$REX_BLOCK" ]]; then
+  typeset -g _rexkeep_base=1
+fi
 unset _rexkeep_fresh
 
 # Tell the daemon this pane has a hook and has finished replaying. Until this
@@ -310,6 +335,7 @@ _rexkeep_precmd() {
   # the user's $! and job table are left alone.
   if [[ -n ${_rexkeep_base-} ]]; then
     unset _rexkeep_base
+    export REXKEEP_BASED=$REX_BLOCK
     ( "${REXKEEP_BIN:-rexkeep}" snap --env-base "$REX_BLOCK" </dev/null &>/dev/null & )
   else
     ( "${REXKEEP_BIN:-rexkeep}" snap --env "$REX_BLOCK" </dev/null &>/dev/null & )

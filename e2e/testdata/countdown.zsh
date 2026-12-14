@@ -30,6 +30,11 @@ driver same 'alias rr='\''echo RAN-$((40+2))'\' \
   '_rexkeep_cmd='\''rr end'\'' _rexkeep_run=1 _rexkeep_expect='\''echo RAN-$((40+2)) end'\'
 driver changed 'alias rr='\''echo RAN-$((40+2)) --force'\' \
   '_rexkeep_cmd='\''rr end'\'' _rexkeep_run=1 _rexkeep_expect='\''echo RAN-$((40+2)) end'\'
+driver list 'alias rr='\''echo RAN-$((40+2));'\' \
+  '_rexkeep_cmd='\''rr end'\'' _rexkeep_run=1 _rexkeep_expect='\''echo RAN-$((40+2)) end'\'
+# No alias when recorded; one of that name in the new shell.
+driver new 'alias echo='\''echo RAN-42 end; echo'\' \
+  '_rexkeep_cmd='\''echo plain'\'' _rexkeep_run=1 _rexkeep_expect='\''echo plain'\'
 driver gone '_rexkeep_cmd='\''rr end'\'' _rexkeep_run=1 _rexkeep_expect='\''echo RAN-$((40+2)) end'\'
 driver global 'alias rr='\''echo RAN-$((40+2))'\' 'alias -g end='\''end; echo MORE'\' \
   '_rexkeep_cmd='\''rr end'\'' _rexkeep_run=1 _rexkeep_expect='\''echo RAN-$((40+2)) end'\'
@@ -104,10 +109,14 @@ check typo $(( a != 0 && b == 0 )) "a delay that is not a number still waits"
 start 0 same; collect 1.0; ran; a=$?; stop
 check alias-same $(( a == 0 )) "an alias that expands as recorded runs"
 
-for name in changed gone global; do
+for name in changed gone global list; do
   start 0 $name; collect 1.5; [[ $out == *RAN-42* ]]; a=$?
   [[ $out == *$'rr end\r\r\nrexkeep: not started: the alias in this line has changed'* ]]; b=$?; stop
   check alias-$name $(( a != 0 && b == 0 )) "an alias that is $name leaves the command at the prompt"
 done
+
+start 0 new; collect 1.5; [[ $out == *RAN-42* ]]; a=$?
+[[ $out == *'the alias in this line has changed'* ]]; b=$?; stop
+check alias-new $(( a != 0 && b == 0 )) "an alias that did not exist when the line was recorded stops it"
 
 exit $(( fails > 0 ))

@@ -40,26 +40,31 @@ fi
 _rexkeep_dir="$_rexkeep_root/blocks/${REX_BLOCK#block:}"
 [ -e "$_rexkeep_root/disabled" ] && return 0
 
-# Export one saved variable, given as NAME=value, without expanding anything
-# in the value. Returns 1 when the name is not a plain upper-case one or the
-# shell has made it an array, an integer or read-only.
+# Export one saved variable, given as NAME=value, or unset one, given as
+# NAME alone, without expanding anything in the value. Returns 1 when the
+# name is not a plain upper-case one or the shell has made it an array, an
+# integer or read-only.
 _rexkeep_setenv() {
   # In the C locale, so that A-Z means the 26 upper-case letters. In other
   # locales the range follows the collation order and takes in lower case.
   local LC_ALL=C
   local name=${1%%=*} value=${1#*=}
-  case $1 in *=*) ;; *) return 1 ;; esac
   case $name in ''|*[!A-Z0-9_]*|[0-9]*) return 1 ;; esac
   case "$(declare -p "$name" 2>/dev/null)" in
     ''|"declare -- "*|"declare -x "*) ;;
     *) return 1 ;;
   esac
-  export "$name=$value" 2>/dev/null
+  case $1 in
+    *=*) export "$name=$value" 2>/dev/null ;;
+    *) unset "$name" 2>/dev/null ;;
+  esac
 }
 
 _rexkeep_env=
 _rexkeep_venv=
 _rexkeep_base=${_rexkeep_fresh:+1}
+# See the zsh hook for REXKEEP_BASED.
+[ "${REXKEEP_BASED-}" = "$REX_BLOCK" ] || _rexkeep_base=1
 if [ -n "$_rexkeep_fresh" ] && [ -d "$_rexkeep_dir" ]; then
   # rexkeep prints the saved output to the terminal itself; what comes back
   # here is only the directory to return to. If it cannot answer, leave the
@@ -71,7 +76,7 @@ if [ -n "$_rexkeep_fresh" ] && [ -d "$_rexkeep_dir" ]; then
   while IFS= read -r _rexkeep_line; do
     case $_rexkeep_line in
       cd"	"*) builtin cd -- "${_rexkeep_line#*	}" 2>/dev/null ;;
-      env"	"*)
+      env"	"*|unset"	"*)
         _rexkeep_env="$_rexkeep_env${_rexkeep_line#*	}
 "
         _rexkeep_setenv "${_rexkeep_line#*	}" ;;
@@ -119,7 +124,10 @@ _rexkeep_precmd() {
       name=${pair%%=*}
       [ -n "$name" ] || continue
       case $managed in *" $name "*) continue ;; esac
-      [ "${!name-}" = "${pair#*=}" ] || _rexkeep_setenv "$pair"
+      case $pair in
+        *=*) [ "${!name-}" = "${pair#*=}" ] || _rexkeep_setenv "$pair" ;;
+        *) [ -z "${!name+set}" ] || _rexkeep_setenv "$pair" ;;
+      esac
     done <<EOT
 $_rexkeep_env
 EOT
@@ -131,6 +139,7 @@ EOT
   fi
   if [ -n "$_rexkeep_base" ]; then
     _rexkeep_base=
+    export REXKEEP_BASED=$REX_BLOCK
     ( "${REXKEEP_BIN:-rexkeep}" snap --env-base "$REX_BLOCK" </dev/null >/dev/null 2>&1 & )
   else
     ( "${REXKEEP_BIN:-rexkeep}" snap --env "$REX_BLOCK" </dev/null >/dev/null 2>&1 & )

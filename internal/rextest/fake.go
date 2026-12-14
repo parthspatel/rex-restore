@@ -18,6 +18,7 @@ type Call struct {
 // Fake answers block calls and CLI commands from tables. The zero value is
 // ready to use.
 type Fake struct {
+	ran     map[string]int // rex commands run, by their arguments
 	mu      sync.Mutex
 	block   map[string]func(args json.RawMessage) (any, error) // "method" or "<block> method"
 	command map[string]any                                     // joined CLI args -> reply
@@ -65,6 +66,13 @@ func (f *Fake) Calls() []Call {
 }
 
 // Count returns how many times method was called on any block.
+// Ran returns how often a rex command was run, answered or not.
+func (f *Fake) Ran(command string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ran[command]
+}
+
 func (f *Fake) Count(method string) int {
 	n := 0
 	for _, c := range f.Calls() {
@@ -99,6 +107,10 @@ func (f *Fake) BlockCall(_ context.Context, block, method string, args, out any)
 
 func (f *Fake) JSON(_ context.Context, out any, args ...string) error {
 	f.mu.Lock()
+	if f.ran == nil {
+		f.ran = map[string]int{}
+	}
+	f.ran[strings.Join(args, " ")]++
 	reply, ok := f.command[strings.Join(args, " ")]
 	f.mu.Unlock()
 	if !ok {

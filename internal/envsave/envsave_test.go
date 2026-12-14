@@ -38,23 +38,78 @@ func TestNamesThatAreSaved(t *testing.T) {
 	}
 }
 
+func TestNamesThatLookLikeCredentials(t *testing.T) {
+	for _, name := range []string{
+		"AWS_ACCESS_KEY_ID", "BORG_PASSPHRASE", "DATABASE_URL", "GH_PAT", "OPENAI_APIKEY", "NPM_AUTH",
+		"SESSION_COOKIE", "REDIS_DSN", "MY_KEYS", "DB_PASS", "LC_ALL", "LANG",
+	} {
+		if !Never(name) {
+			t.Errorf("Never(%q) = false", name)
+		}
+	}
+	// Not everything with a suspicious fragment in it is one.
+	for _, name := range []string{"TF_WORKSPACE", "MY_STAGE", "MONKEY", "KEYBOARD_LAYOUT", "PASSENGER", "PATTERN", "TENANT_ID"} {
+		if Never(name) {
+			t.Errorf("Never(%q) = true", name)
+		}
+	}
+	for _, b := range Builtin {
+		if Never(b) {
+			t.Errorf("the built-in name %s is on the never-list", b)
+		}
+	}
+	for _, v := range []string{"postgres://user:hunter2@db/x", "https://a:b@host"} {
+		if ValidValue(v) {
+			t.Errorf("ValidValue(%q) = true", v)
+		}
+	}
+	for _, v := range []string{"https://host:8443/path", "/k/a:/k/b", "user@host", "arn:aws:iam::123:role/x", ""} {
+		if !ValidValue(v) {
+			t.Errorf("ValidValue(%q) = false", v)
+		}
+	}
+}
+
 func TestParseUser(t *testing.T) {
 	names, err := ParseUser(strings.NewReader("# mine\nMY_STAGE\n\n  TF_WORKSPACE  \n"))
 	if err != nil || len(names) != 2 || names[0] != "MY_STAGE" || names[1] != "TF_WORKSPACE" {
 		t.Fatalf("names=%v err=%v", names, err)
 	}
+	// A bad line is reported, and the good ones still count.
 	for _, bad := range []string{"AWS_*", "*", "my_var", "PATH", "GITHUB_TOKEN", "A=B", "TWO WORDS"} {
-		if _, err := ParseUser(strings.NewReader("MY_STAGE\n" + bad + "\n")); err == nil || !strings.Contains(err.Error(), "line 2") {
+		names, err := ParseUser(strings.NewReader("MY_STAGE\n" + bad + "\nTF_WORKSPACE\n"))
+		if err == nil || !strings.Contains(err.Error(), "line 2") {
 			t.Errorf("%q accepted: %v", bad, err)
+		}
+		if len(names) != 2 {
+			t.Errorf("%q: the good names were lost: %v", bad, names)
 		}
 	}
 }
 
-func direnvDiff(t *testing.T, set map[string]string) string {
+func TestLoadUser(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "env")
+	t.Setenv("REXKEEP_ENV_FILE", file)
+	if names, known, err := LoadUser(); names != nil || !known || err != nil {
+		t.Errorf("no file: %v %v %v", names, known, err)
+	}
+	os.WriteFile(file, []byte("MY_STAGE\nbad name\n"), 0o600)
+	if names, known, err := LoadUser(); len(names) != 1 || !known || err == nil {
+		t.Errorf("a bad line: %v %v %v", names, known, err)
+	}
+	if os.Getuid() != 0 {
+		os.Chmod(file, 0)
+		if _, known, err := LoadUser(); known || err == nil {
+			t.Errorf("an unreadable file counts as known: %v %v", known, err)
+		}
+	}
+}
+
+func direnvDiff(t *testing.T, prev, next map[string]string) string {
 	t.Helper()
 	var z bytes.Buffer
 	w := zlib.NewWriter(&z)
-	if err := json.NewEncoder(w).Encode(map[string]any{"p": map[string]string{}, "n": set}); err != nil {
+	if err := json.NewEncoder(w).Encode(map[string]any{"p": prev, "n": next}); err != nil {
 		t.Fatal(err)
 	}
 	w.Close()
@@ -62,21 +117,27 @@ func direnvDiff(t *testing.T, set map[string]string) string {
 }
 
 func TestPick(t *testing.T) {
-	diff := direnvDiff(t, map[string]string{"AWS_PROFILE": "from-envrc", "AWS_REGION": "eu-west-1"})
-	got := Pick([]string{
+	diff := direnvDiff(t,
+		map[string]string{"AWS_PROFILE": "mine", "HELM_NAMESPACE": "taken-away"},
+		map[string]string{"AWS_PROFILE": "from-envrc", "AWS_REGION": "eu-west-1", "DOCKER_CONTEXT": "envrc-only"})
+	got, unknown := Pick([]string{
 		"KUBECONFIG=/k/a:/k/b",
-		"AWS_PROFILE=from-envrc",    // direnv's value: direnv's business
-		"AWS_REGION=us-east-1",      // direnv set it, the pane changed it since
-		"DOCKER_CONTEXT=two\nlines", // control character
-		"HELM_NAMESPACE=",           // empty
-		"CLOUDSDK_CORE_PROJECT=a=b", // "=" in a value
-		"MY_STAGE=prod",             // not listed
-		"TF_WORKSPACE=blue",         // listed by the user
-		"HELM_KUBECONTEXT=" + strings.Repeat("x", MaxValue+1),
+		"AWS_PROFILE=from-envrc",      // direnv's value shows; the pane's own is under it
+		"AWS_REGION=us-east-1",        // direnv set it, the pane changed it since
+		"DOCKER_CONTEXT=envrc-only",   // direnv's alone: nothing of the pane's
+		"HELM_KUBECONTEXT=two\nlines", // control character
+		"CLOUDSDK_CORE_PROJECT=a=b",   // "=" in a value
+		"MY_STAGE=prod",               // not listed
+		"TF_WORKSPACE=blue",           // listed by the user
+		"CLOUDSDK_CONFIG=" + strings.Repeat("x", MaxValue+1),
 		"DIRENV_DIFF=" + diff,
 		"PATH=/bin",
 	}, []string{"TF_WORKSPACE"})
-	want := map[string]string{"KUBECONFIG": "/k/a:/k/b", "AWS_REGION": "us-east-1", "CLOUDSDK_CORE_PROJECT": "a=b", "TF_WORKSPACE": "blue"}
+	want := map[string]string{
+		"KUBECONFIG": "/k/a:/k/b", "AWS_PROFILE": "mine", "AWS_REGION": "us-east-1",
+		"HELM_NAMESPACE":        "taken-away", // direnv unset it for this directory
+		"CLOUDSDK_CORE_PROJECT": "a=b", "TF_WORKSPACE": "blue",
+	}
 	if len(got) != len(want) {
 		t.Fatalf("Pick = %v", got)
 	}
@@ -85,8 +146,69 @@ func TestPick(t *testing.T) {
 			t.Errorf("%s = %q, want %q", n, got[n], v)
 		}
 	}
-	if DirenvSet("not base64 !") != nil || DirenvSet(base64.URLEncoding.EncodeToString([]byte("not zlib"))) != nil {
+	if len(unknown) != 2 || !unknown["HELM_KUBECONTEXT"] || !unknown["CLOUDSDK_CONFIG"] {
+		t.Errorf("unknown = %v", unknown)
+	}
+	if p, n := Direnv("not base64 !"); p != nil || n != nil {
 		t.Error("an undecodable DIRENV_DIFF gave names")
+	}
+	if p, n := Direnv(base64.URLEncoding.EncodeToString([]byte("not zlib"))); p != nil || n != nil {
+		t.Error("an undecodable DIRENV_DIFF gave names")
+	}
+}
+
+// direnv must neither erase the pane's own value nor make a startup value
+// look like the pane's.
+func TestDirenvDirectories(t *testing.T) {
+	// The pane exported dev, then entered a directory whose .envrc sets proj.
+	dir := t.TempDir()
+	Save(dir, []string{"AWS_PROFILE=default"}, nil, true)
+	Save(dir, []string{"AWS_PROFILE=dev"}, nil, false)
+	in := []string{"AWS_PROFILE=proj", "DIRENV_DIFF=" + direnvDiff(t, map[string]string{"AWS_PROFILE": "dev"}, map[string]string{"AWS_PROFILE": "proj"})}
+	Save(dir, in, nil, false)
+	if got := env(t, dir, "live", "env"); got["AWS_PROFILE"] != "dev" {
+		t.Errorf("entering a direnv directory erased the pane's own value: %v", got)
+	}
+
+	// A shell that starts inside such a directory: the baseline is what is
+	// under direnv's value, so the startup value is not taken for a change.
+	dir = t.TempDir()
+	start := []string{"AWS_PROFILE=proj", "DIRENV_DIFF=" + direnvDiff(t, map[string]string{"AWS_PROFILE": "default"}, map[string]string{"AWS_PROFILE": "proj"})}
+	Save(dir, start, nil, true)
+	if got := env(t, dir, "live", "env_base"); got["AWS_PROFILE"] != "default" {
+		t.Fatalf("baseline taken in a direnv directory = %v", got)
+	}
+	Save(dir, []string{"AWS_PROFILE=default"}, nil, false) // cd out
+	if got := env(t, dir, "live", "env"); got != nil {
+		t.Errorf("the startup value was saved as the pane's own: %v", got)
+	}
+}
+
+// A variable a startup file sets and the pane unset stays unset.
+func TestUnsetIsSaved(t *testing.T) {
+	dir := t.TempDir()
+	Save(dir, []string{"AWS_PROFILE=prod", "KUBECONFIG=/k"}, nil, true)
+	Save(dir, []string{"KUBECONFIG=/k"}, nil, false)
+	got := env(t, dir, "live", "env")
+	if v, ok := got["AWS_PROFILE"]; !ok || v != "" || len(got) != 1 {
+		t.Fatalf("live/env = %v", got)
+	}
+	os.Rename(filepath.Join(dir, "live"), filepath.Join(dir, "restored"))
+	back, err := Restore(dir, nil, true, false)
+	if err != nil || len(back.Unset) != 1 || back.Unset[0] != "AWS_PROFILE" || len(back.Vars) != 0 {
+		t.Fatalf("Restore = %+v, %v", back, err)
+	}
+	// The new shell: the startup file set it again, the hook unset it.
+	Save(dir, []string{"KUBECONFIG=/k"}, nil, true)
+	if got := env(t, dir, "live", "env"); got == nil {
+		t.Error("after one restart the unset is no longer saved")
+	}
+	// A value that cannot be saved is not mistaken for an unset.
+	dir = t.TempDir()
+	Save(dir, []string{"AWS_PROFILE=prod"}, nil, true)
+	Save(dir, []string{"AWS_PROFILE=two\nlines"}, nil, false)
+	if got := env(t, dir, "live", "env"); got != nil {
+		t.Errorf("an unsaveable value was saved as unset: %v", got)
 	}
 }
 
@@ -138,7 +260,7 @@ func TestBaselineAndRestore(t *testing.T) {
 		}
 	}
 	restart()
-	back, err := Restore(dir, nil, false)
+	back, err := Restore(dir, nil, true, false)
 	if err != nil || len(back.Vars) != 1 || back.Vars[0] != (Var{"AWS_PROFILE", "prod"}) || len(back.Dropped) != 0 {
 		t.Fatalf("Restore = %+v, %v", back, err)
 	}
@@ -157,7 +279,7 @@ func TestBaselineAndRestore(t *testing.T) {
 
 	// A second restart still brings it back.
 	restart()
-	if back, _ := Restore(dir, nil, false); len(back.Vars) != 1 {
+	if back, _ := Restore(dir, nil, true, false); len(back.Vars) != 1 {
 		t.Fatalf("second restart: %+v", back)
 	}
 	Save(dir, []string{"AWS_PROFILE=prod", "KUBECONFIG=/k/base"}, nil, true)
@@ -167,7 +289,7 @@ func TestBaselineAndRestore(t *testing.T) {
 		t.Errorf("a value equal to the baseline is still saved: %v", got)
 	}
 	restart()
-	if back, _ := Restore(dir, nil, false); len(back.Vars) != 0 || len(back.Dropped) != 0 {
+	if back, _ := Restore(dir, nil, true, false); len(back.Vars) != 0 || len(back.Dropped) != 0 {
 		t.Errorf("third restart: %+v", back)
 	}
 }
@@ -178,7 +300,7 @@ func TestRestoredVariableWithoutABaselineValue(t *testing.T) {
 	Save(dir, nil, nil, true)
 	Save(dir, []string{"HELM_NAMESPACE=dev"}, nil, false)
 	os.Rename(filepath.Join(dir, "live"), filepath.Join(dir, "restored"))
-	if back, _ := Restore(dir, nil, false); len(back.Vars) != 1 {
+	if back, _ := Restore(dir, nil, true, false); len(back.Vars) != 1 {
 		t.Fatalf("Restore = %+v", back)
 	}
 	Save(dir, []string{"HELM_NAMESPACE=dev"}, nil, true)
@@ -213,7 +335,7 @@ func TestRestoreDropsWhatCannotBeGivenBack(t *testing.T) {
 	}
 
 	save(map[string]string{"KUBECONFIG": "/gone/a:" + kube, "VIRTUAL_ENV": venv, "MY_STAGE": "prod", "PATH": "/evil"})
-	back, err := Restore(dir, []string{"MY_STAGE"}, true)
+	back, err := Restore(dir, []string{"MY_STAGE"}, true, true)
 	if err != nil || len(back.Vars) != 2 || back.Venv != venv || len(back.Dropped) != 1 || !strings.Contains(back.Dropped[0], "PATH") {
 		t.Fatalf("Restore = %+v, %v", back, err)
 	}
@@ -223,18 +345,24 @@ func TestRestoreDropsWhatCannotBeGivenBack(t *testing.T) {
 
 	// Without the opt-in, the Python environment is not given back, and
 	// that is said.
-	back, _ = Restore(dir, []string{"MY_STAGE"}, false)
+	back, _ = Restore(dir, []string{"MY_STAGE"}, true, false)
 	if back.Venv != "" || len(back.Dropped) != 2 {
 		t.Errorf("venv without opt-in: %+v", back)
 	}
 	// A kubeconfig none of whose files exist, a name the user took off the
 	// list, an environment that is gone.
 	save(map[string]string{"KUBECONFIG": "/gone/a:/gone/b", "MY_STAGE": "prod", "VIRTUAL_ENV": "/gone/venv"})
-	back, _ = Restore(dir, nil, true)
+	back, _ = Restore(dir, nil, true, true)
 	if len(back.Vars) != 0 || len(back.Dropped) != 3 {
 		t.Errorf("Restore = %+v", back)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "env_applied")); !os.IsNotExist(err) {
 		t.Error("env_applied kept although nothing was given back")
+	} // The names file could not be read: a name that was saved is not
+	// dropped for being absent from a list nobody could read. PATH is.
+	save(map[string]string{"MY_STAGE": "prod", "PATH": "/evil"})
+	back, _ = Restore(dir, nil, false, true)
+	if len(back.Vars) != 1 || back.Vars[0].Name != "MY_STAGE" || len(back.Dropped) != 1 {
+		t.Errorf("with an unreadable names file: %+v", back)
 	}
 }

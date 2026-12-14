@@ -108,7 +108,7 @@ func TestGuardRemembersADeclinedCommand(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "declined"), []byte("k9s\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if ok, why := g.Allow(dir, Result{Running: "k9s"}, run3, 1); ok || !strings.Contains(why, "you stopped") {
+	if ok, why := g.Allow(dir, Result{Running: "k9s"}, run3, 1); ok || !strings.Contains(why, "not run since") {
 		t.Fatalf("second restart: ok=%v why=%q", ok, why)
 	}
 	// Another command in the pane is not affected.
@@ -321,5 +321,53 @@ func TestHoldLastsUntilTheCommandRunsLong(t *testing.T) {
 	}
 	if err := Hold(filepath.Join(dir, "gone"), "k9s"); err == nil {
 		t.Error("Hold reported success without a directory")
+	}
+}
+
+// The line as recorded may end in a space; the hook's note of a refusal is
+// written without it.
+func TestDeclinedMatchesWhateverTheSpacing(t *testing.T) {
+	dir := t.TempDir()
+	if err := WritePending(dir, "npm run dev ", ""); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, "declined"), []byte("npm run dev\n"), 0o600)
+	os.MkdirAll(filepath.Join(dir, "restored"), 0o700)
+	os.WriteFile(filepath.Join(dir, "restored", "scrollback.vt"), []byte("x\r\n"), 0o600)
+	res, _ := run(t, dir, run2)
+	if res.Running != "npm run dev" {
+		t.Fatalf("Running = %q", res.Running)
+	}
+	if ok, _ := DefaultGuard.Allow(dir, res, run2, 1); ok {
+		t.Error("a command the user stopped was started because of a trailing space")
+	}
+}
+
+// A program that takes long to exit after the hangup notes its end late.
+// Where the daemon saw the server go away, that time counts instead.
+func TestGuardUsesTheServersEndOverALateStamp(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "blocks", "b")
+	os.MkdirAll(dir, 0o700)
+	start := run2.Started.Add(-10 * time.Minute)
+	res := ranFor("crasher", start, 95*time.Second) // the stamp says 95 s
+	if ok, _ := DefaultGuard.Allow(dir, res, run2, 1); !ok {
+		t.Fatal("setup: without a note of the server's end the stamp is believed")
+	}
+	if err := NoteServerEnd(root, run1.Instance, start.Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, why := DefaultGuard.Allow(dir, res, run2, 1); ok || !strings.Contains(why, "5 s") {
+		t.Errorf("the server died 5 s in, the stamp said 95 s: ok=%v why=%q", ok, why)
+	}
+	// A note about an older run (before the command started) or about this
+	// very run says nothing.
+	NoteServerEnd(root, "run-0", start.Add(-time.Hour))
+	if ok, why := DefaultGuard.Allow(dir, res, run2, 1); !ok {
+		t.Errorf("an older server end shortened the life: %s", why)
+	}
+	NoteServerEnd(root, run2.Instance, start.Add(5*time.Second))
+	if ok, why := DefaultGuard.Allow(dir, res, run2, 1); !ok {
+		t.Errorf("a note about the current run was used: %s", why)
 	}
 }

@@ -265,7 +265,9 @@ func readCommand(path string) (typed, expanded string) {
 	}
 	typed, rest, _ := strings.Cut(string(data), "\n")
 	expanded, _, _ = strings.Cut(rest, "\n")
-	return typed, expanded
+	// One form everywhere: the hook's notes about a command (stopped by the
+	// user, offered) are compared with it.
+	return strings.TrimSpace(typed), strings.TrimSpace(expanded)
 }
 
 // WritePending records the command offered to the user, in the same two-line

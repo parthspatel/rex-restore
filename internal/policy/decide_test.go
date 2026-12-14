@@ -40,7 +40,7 @@ func TestDecideUsesBothForms(t *testing.T) {
 		{"k logs -f x", "kubectl logs -f x", Auto, true},
 		{"k -n dev logs -f x", "kubectl -n dev logs -f x", Auto, true},
 		{"kpf", "kubectl port-forward svc/api 8080:80", Auto, true},
-		{"ta work", "tmux attach -t work", Reattach, true},
+		{"ta work", "tmux attach -t work", Reattach, false}, // the attach command is built, not typed
 		// "none" and "resume" win whichever form they match.
 		{"gp", "git push", None, false},
 		{"gp origin main", "git push origin main", None, false},
@@ -50,8 +50,8 @@ func TestDecideUsesBothForms(t *testing.T) {
 		{"cc", "claude --continue", Resume, false},
 		{"claude", "claude --dangerously-skip-permissions", Resume, false},
 		// The typed form decides when a rule matches it.
-		{"k9s", "k9s --readonly", Auto, false},
-		{"kubectl logs x", "kubecolor logs x", Auto, false},
+		{"k9s", "k9s --readonly", Auto, true},
+		{"kubectl logs x", "kubecolor logs x", Prefill, false},    // what ran is kubecolor, which no rule names
 		{"stern api", "stern --color always api", Prefill, false}, // the user's rule
 		{"just dev", "just dev", Auto, false},
 		// No rule for either form.
@@ -94,5 +94,79 @@ func TestMissingGlobals(t *testing.T) {
 	got := MissingGlobals("kubectl", text)
 	if len(got) != 3 || got[0] != "-z" || got[1] != "--brand-new" || got[2] != "--other-new" {
 		t.Errorf("MissingGlobals = %v", got)
+	}
+}
+
+// What really ran decides whether a line may run by itself.
+func TestAutoNeedsTheExpandedFormToAgree(t *testing.T) {
+	for _, c := range []struct {
+		typed, expanded string
+		class           Class
+		check           bool
+	}{
+		{"kubectl port-forward svc/db 5432", "kubectl --context dev port-forward svc/db 5432", Auto, true},
+		{"stern api", "kubectl delete pod api", Prefill, false}, // an alias named after a harmless program
+		{"k9s", "k9s", Auto, false}, // no alias: nothing to check
+		{"k9s", "", Auto, false},
+	} {
+		if class, check := Decide(c.typed, c.expanded, nil); class != c.class || check != c.check {
+			t.Errorf("Decide(%q, %q) = %s, %v; want %s, %v", c.typed, c.expanded, class, check, c.class, c.check)
+		}
+	}
+}
+
+// "none" and "resume" are found anywhere in a list or pipeline, behind
+// wrappers with options, and behind a backslash or quotes.
+func TestNeverOfferedAgainWhereverItStands(t *testing.T) {
+	for typed, expanded := range map[string]string{
+		"gp":                                  "git push origin HEAD && notify",
+		"gp2":                                 "git push origin HEAD; echo ok",
+		"up":                                  "darwin-rebuild switch && exec zsh",
+		"gp3":                                 "sudo -u deploy git push",
+		"\\git push":                          "",
+		"\\rm -rf build":                      "",
+		"'rm' -rf x":                          "",
+		"sudo -u admin rm -rf /srv/x":         "",
+		"nice -n 10 rm -rf x":                 "",
+		"caffeinate -i darwin-rebuild switch": "",
+		"yes | darwin-rebuild switch":         "",
+		"timeout 5 rm x":                      "",
+		"rm -rf build; k9s":                   "",
+		"while :; do rm x; sleep 1; done":     "",
+		"if true; then git push; fi":          "",
+		"(cd repo && git push)":               "",
+	} {
+		if class, _ := Decide(typed, expanded, nil); class != None {
+			t.Errorf("Decide(%q, %q) = %s, want none", typed, expanded, class)
+		}
+	}
+	if class, _ := Decide("cd app && claude", "", nil); class != Resume {
+		t.Errorf("an agent at the end of a list: %s", class)
+	}
+}
+
+// A wrapper option that takes a value is not taken for the program, and one
+// that is not known stops anything from running by itself.
+func TestWrapperOptions(t *testing.T) {
+	for cmd, want := range map[string]Class{
+		"sudo kubefwd svc -n dev":       Auto,
+		"sudo -E kubefwd svc -n dev":    Auto,
+		"sudo -u root kubefwd svc":      Auto,
+		"sudo -uroot kubefwd svc":       Auto,
+		"sudo -u kubectl logs":          Prefill, // runs the program "logs" as user kubectl
+		"sudo --weird kubefwd svc":      Prefill, // may or may not take a value
+		"env -u FOO k9s":                Auto,
+		"env -i FOO=1 k9s":              Auto,
+		"nice -n 5 stern api":           Auto,
+		"timeout 60 kubectl logs -f x":  Auto,
+		"caffeinate -i k9s":             Auto,
+		"caffeinate -t 60 k9s":          Auto,
+		"time k9s":                      Auto,
+		"command k9s":                   Auto,
+		"/opt/homebrew/bin/k9s -n prod": Auto,
+	} {
+		if got := Classify(cmd, nil); got != want {
+			t.Errorf("Classify(%q) = %s, want %s", cmd, got, want)
+		}
 	}
 }

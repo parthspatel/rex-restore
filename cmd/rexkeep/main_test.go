@@ -80,8 +80,8 @@ func TestDecideWithExpandedForm(t *testing.T) {
 	policyWith(t, "auto just dev\n")
 	cases := []struct{ typed, expanded, action, cmd, expect string }{
 		{"k logs -f x", "kubectl logs -f x", "auto", "k logs -f x", "kubectl logs -f x"},
-		{"k9s", "k9s --readonly", "auto", "k9s", ""},
-		{"kubectl logs x", "", "auto", "kubectl logs x", ""},
+		{"k9s", "k9s --readonly", "auto", "k9s", "k9s --readonly"},
+		{"kubectl logs x", "", "auto", "kubectl logs x", "kubectl logs x"},
 		{"gp", "git push", "none", "", ""},
 		{"ta work", "tmux attach -t work", "attach", "tmux attach -t work", ""},
 		{"v x", "nvim x", "prefill", "v x", ""},

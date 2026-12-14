@@ -14,10 +14,12 @@ import (
 	"compress/zlib"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -45,14 +47,21 @@ var never = map[string]bool{
 	"PS1": true, "PS2": true, "PS4": true, "PROMPT": true, "PROMPT_COMMAND": true,
 	"HISTFILE": true, "TMPDIR": true, "SHLVL": true, "CDPATH": true, "FPATH": true,
 	"MANPATH": true, "EDITOR": true, "VISUAL": true, "PAGER": true, "DISPLAY": true,
-	"SSH_AUTH_SOCK": true, "TMUX": true, "STY": true, "ZELLIJ": true, "_": true,
+	"SSH_AUTH_SOCK": true, "TMUX": true, "STY": true, "ZELLIJ": true, "_": true, "LANG": true,
 }
 
-var neverPrefix = []string{"LD_", "DYLD_", "REX", "DIRENV_", "BASH_", "ZSH_", "NIX_", "__"}
+var neverPrefix = []string{"LD_", "DYLD_", "REX", "DIRENV_", "BASH_", "ZSH_", "NIX_", "LC_", "__"}
 
-// secretWords mark names that usually hold a credential. Saved state is a
-// plain file, which is no place for one.
-var secretWords = []string{"SECRET", "TOKEN", "PASSWORD", "PASSWD", "CREDENTIAL", "PRIVATE"}
+// Names that usually hold a credential. Saved state is a plain file, which
+// is no place for one. secretParts are looked for anywhere in a name,
+// secretWords as whole words between underscores.
+var (
+	secretParts = []string{"SECRET", "TOKEN", "PASSWORD", "PASSWD", "PASSPHRASE", "CREDENTIAL", "PRIVATE", "APIKEY", "COOKIE"}
+	secretWords = map[string]bool{
+		"KEY": true, "KEYS": true, "PASS": true, "PAT": true, "AUTH": true, "SESSION": true,
+		"URL": true, "URI": true, "DSN": true, "PIN": true, "OTP": true,
+	}
+)
 
 // ValidName reports whether name looks like an exported variable this package
 // deals with: upper-case letters, digits and underscores.
@@ -79,12 +88,28 @@ func Never(name string) bool {
 			return true
 		}
 	}
-	for _, w := range secretWords {
+	return looksSecret(name)
+}
+
+// looksSecret reports names such as GITHUB_TOKEN, AWS_ACCESS_KEY_ID,
+// DATABASE_URL or GH_PAT. Built-in names are not asked: none holds a secret.
+func looksSecret(name string) bool {
+	for _, b := range Builtin {
+		if b == name {
+			return false
+		}
+	}
+	for _, w := range secretParts {
 		if strings.Contains(name, w) {
 			return true
 		}
 	}
-	return strings.HasSuffix(name, "_KEY")
+	for _, w := range strings.Split(name, "_") {
+		if secretWords[w] {
+			return true
+		}
+	}
+	return false
 }
 
 // Allowed reports whether name is saved: it is built in or in the user's
@@ -104,10 +129,10 @@ func Allowed(name string, user []string) bool {
 }
 
 // ValidValue reports whether a value can be saved and set again: no control
-// characters (so it stays one line, and one word of a hook line), and not
-// longer than MaxValue.
+// characters (so it stays one line, and one word of a hook line), not longer
+// than MaxValue, and not an address with a password in it.
 func ValidValue(v string) bool {
-	if len(v) > MaxValue {
+	if len(v) > MaxValue || userinfo.MatchString(v) {
 		return false
 	}
 	for _, r := range v {
@@ -117,6 +142,9 @@ func ValidValue(v string) bool {
 	}
 	return true
 }
+
+// userinfo matches scheme://user:password@ in a value.
+var userinfo = regexp.MustCompile(`://[^/@\s:]+:[^/@\s]+@`)
 
 // UserFile is the file with the user's extra names, one per line.
 func UserFile() string {
@@ -133,10 +161,12 @@ func UserFile() string {
 
 // ParseUser reads extra names, one per line. Blank lines and lines starting
 // with # are ignored. Patterns are not accepted: every saved variable is
-// named. A name on the never-list is an error, so that the file does not
-// promise what will not happen.
+// named. It returns the good names even when some lines are bad; the error
+// then lists the bad lines, so that one slip does not switch off the rest
+// of the file.
 func ParseUser(r io.Reader) ([]string, error) {
 	var names []string
+	var bad []string
 	sc := bufio.NewScanner(r)
 	for n := 1; sc.Scan(); n++ {
 		line := strings.TrimSpace(sc.Text())
@@ -145,82 +175,110 @@ func ParseUser(r io.Reader) ([]string, error) {
 		}
 		switch {
 		case strings.ContainsAny(line, "*?["):
-			return nil, fmt.Errorf("line %d: %q: patterns are not accepted, name each variable", n, line)
+			bad = append(bad, fmt.Sprintf("line %d: %q: patterns are not accepted, name each variable", n, line))
 		case !ValidName(line):
-			return nil, fmt.Errorf("line %d: %q is not a variable name (upper-case letters, digits, _)", n, line)
+			bad = append(bad, fmt.Sprintf("line %d: %q is not a variable name (upper-case letters, digits, _)", n, line))
 		case Never(line):
-			return nil, fmt.Errorf("line %d: %s is never saved", n, line)
+			bad = append(bad, fmt.Sprintf("line %d: %s is never saved (the shell depends on it, or its name suggests a credential)", n, line))
+		default:
+			names = append(names, line)
 		}
-		names = append(names, line)
 	}
-	return names, sc.Err()
+	if err := sc.Err(); err != nil {
+		return names, err
+	}
+	if len(bad) > 0 {
+		return names, errors.New(strings.Join(bad, "; "))
+	}
+	return names, nil
 }
 
-// LoadUser reads the user's file. A missing file is no names and no error.
-func LoadUser() ([]string, error) {
+// LoadUser reads the user's file. A missing file is no names. known is false
+// when the file is there and cannot be read: which names the user wants is
+// then not known, and nothing should be decided on the strength of the
+// built-in list alone. err reports that, or bad lines.
+func LoadUser() (names []string, known bool, err error) {
 	f, err := os.Open(UserFile())
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return nil, true, nil
 		}
-		return nil, err
+		return nil, false, err
 	}
 	defer f.Close()
-	return ParseUser(f)
+	names, err = ParseUser(f)
+	return names, true, err
 }
 
-// Pick returns the allowed variables of an environment ("NAME=value" items)
-// that the pane set itself: those direnv manages are left out, because
-// direnv sets them again on entering the directory and puts the earlier
-// value back on leaving it.
-func Pick(environ, user []string) map[string]string {
-	out := map[string]string{}
-	var diff string
+// Pick returns the pane's own values of the allowed variables in an
+// environment ("NAME=value" items): the environment as it is underneath
+// what direnv has done for the current directory. A variable direnv has set
+// counts with the value it had before; direnv sets its own again on entering
+// the directory and puts the earlier one back on leaving it.
+//
+// unknown holds allowed names whose value cannot be saved (too long, a
+// control character, a password in it). Nothing is concluded about them.
+func Pick(environ, user []string) (own map[string]string, unknown map[string]bool) {
+	env := map[string]string{}
 	for _, kv := range environ {
-		name, value, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
-		}
-		if name == "DIRENV_DIFF" {
-			diff = value
-		}
-		if Allowed(name, user) && value != "" && ValidValue(value) {
-			out[name] = value
+		if name, value, ok := strings.Cut(kv, "="); ok {
+			env[name] = value
 		}
 	}
-	for name, value := range DirenvSet(diff) {
-		if out[name] == value {
-			delete(out, name)
+	prev, next := Direnv(env["DIRENV_DIFF"])
+	own, unknown = map[string]string{}, map[string]bool{}
+	seen := map[string]bool{}
+	for _, set := range [][]string{Builtin, user} {
+		for _, name := range set {
+			if seen[name] || !Allowed(name, user) {
+				continue
+			}
+			seen[name] = true
+			value, has := env[name]
+			if now, managed := next[name]; managed && has && value == now {
+				value, has = prev[name] // direnv's value is showing; this was under it
+			} else if before, removed := prev[name]; removed && !managed && !has {
+				value, has = before, true // direnv took it away for this directory
+			}
+			switch {
+			case !has || value == "":
+			case !ValidValue(value):
+				unknown[name] = true
+			default:
+				own[name] = value
+			}
 		}
 	}
-	return out
+	return own, unknown
 }
 
-// DirenvSet decodes direnv's DIRENV_DIFF and returns the variables direnv
-// has set in this shell, with the values it gave them. Anything it cannot
-// decode gives nothing.
-func DirenvSet(diff string) map[string]string {
+// Direnv decodes direnv's DIRENV_DIFF: the variables direnv changed in this
+// shell with the values they had before (prev) and the values it gave them
+// (next). A variable it added is in next only; one it removed, in prev only.
+// Anything that cannot be decoded gives nothing.
+func Direnv(diff string) (prev, next map[string]string) {
 	if diff == "" {
-		return nil
+		return nil, nil
 	}
 	raw, err := base64.URLEncoding.DecodeString(diff)
 	if err != nil {
 		if raw, err = base64.RawURLEncoding.DecodeString(strings.TrimRight(diff, "=")); err != nil {
-			return nil
+			return nil, nil
 		}
 	}
 	zr, err := zlib.NewReader(bytes.NewReader(raw))
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	defer zr.Close()
 	var d struct {
+		P map[string]string `json:"p"`
 		N map[string]string `json:"n"`
 	}
 	if err := json.NewDecoder(io.LimitReader(zr, 4<<20)).Decode(&d); err != nil {
-		return nil
+		return nil, nil
 	}
-	return d.N
+	return d.P, d.N
 }
 
 // Encode writes variables as "NAME=value" lines, sorted by name.
@@ -238,7 +296,8 @@ func Encode(vars map[string]string) []byte {
 }
 
 // Decode reads what Encode wrote. Lines that are not "NAME=value" with a
-// valid name and value are skipped.
+// valid name and value are skipped. An empty value stands for a variable the
+// pane had unset.
 func Decode(data []byte) map[string]string {
 	out := map[string]string{}
 	for _, line := range strings.Split(string(data), "\n") {

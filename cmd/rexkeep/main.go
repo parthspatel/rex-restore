@@ -134,11 +134,14 @@ func snap(args []string) error {
 	}
 	if env {
 		// Before the capture, which may be skipped when one is under way.
-		// A names file that cannot be read means built-in names only.
+		// Bad lines in the names file are passed over (doctor reports them).
+		// If the file cannot be read at all, nothing is saved this time:
+		// saving with the built-in names alone would erase the others.
 		if dir, err := state.BlockDir(root, block); err == nil {
-			user, _ := envsave.LoadUser()
-			if err := envsave.Save(dir, os.Environ(), user, base); err != nil {
-				fmt.Fprintln(os.Stderr, "rexkeep: saving the environment:", err)
+			if user, known, _ := envsave.LoadUser(); known {
+				if err := envsave.Save(dir, os.Environ(), user, base); err != nil {
+					fmt.Fprintln(os.Stderr, "rexkeep: saving the environment:", err)
+				}
 			}
 		}
 	}
@@ -155,7 +158,8 @@ func snap(args []string) error {
 // that still have direnv's value, one per line. The hook asks before it sets
 // a saved variable again at the first prompt.
 func direnvNames() error {
-	for name, value := range envsave.DirenvSet(os.Getenv("DIRENV_DIFF")) {
+	_, set := envsave.Direnv(os.Getenv("DIRENV_DIFF"))
+	for name, value := range set {
 		if envsave.ValidName(name) && os.Getenv(name) == value {
 			fmt.Println(name)
 		}
@@ -248,8 +252,9 @@ func policyFile() string {
 // decide returns what a restore does with a command that was running:
 // "prefill", "auto", "attach" or "none", and the command to do it with.
 // cmdline is the line as typed and expanded the same line after alias
-// expansion, if known. expect is not empty when the decision to run rests on
-// that expansion: the shell must check the alias still expands to it.
+// expansion, if known. expect is set for "auto": the line as it must read
+// after alias expansion in the shell that is about to run it. If an alias has
+// appeared, gone or changed since, the line would do something else.
 func decide(cmdline, expanded string) (action, command, expect string) {
 	cmdline, expanded = strings.TrimSpace(cmdline), strings.TrimSpace(expanded)
 	var user []policy.Rule
@@ -264,7 +269,7 @@ func decide(cmdline, expanded string) (action, command, expect string) {
 		fmt.Fprintf(os.Stderr, "rexkeep: %s: %v\n", policyFile(), err)
 		user, broken = nil, true
 	}
-	class, byExpanded := policy.Decide(cmdline, expanded, user)
+	class, _ := policy.Decide(cmdline, expanded, user)
 	// With a rules file that cannot be read, the user's own "prefill" and
 	// "none" lines are unknown. Nothing may run by itself then.
 	if broken && (class == policy.Auto || class == policy.Reattach) {
@@ -274,8 +279,8 @@ func decide(cmdline, expanded string) (action, command, expect string) {
 	case policy.Prefill:
 		return "prefill", cmdline, ""
 	case policy.Auto:
-		if byExpanded {
-			expect = expanded
+		if expect = expanded; expect == "" {
+			expect = cmdline
 		}
 		return "auto", cmdline, expect
 	case policy.Reattach:
@@ -312,8 +317,8 @@ func runPolicy(args []string) error {
 	action, out, expect := decide(strings.Join(args, " "), expanded)
 	fmt.Println(action)
 	fmt.Println(out)
-	if expect != "" {
-		fmt.Println("if the alias still expands to: " + expect)
+	if expect != "" && expect != out {
+		fmt.Println("if the line still expands to: " + expect)
 	}
 	return nil
 }
@@ -367,6 +372,13 @@ func runReplay(args []string) error {
 		Instance: who.InstanceID, Started: who.StartedAt,
 		APIOK: who.APIRevision <= daemon.TestedAPI || os.Getenv("REXKEEP_ALLOW_UNTESTED_API") != "",
 	}
+	if !srv.APIOK && replay.Pending(dir, srv) {
+		// Rex is newer than rexkeep was tested with. Failing here makes the
+		// hook stand aside in this pane, so that nothing it would save at
+		// the next prompt replaces the state that is being kept for a run
+		// that allows the replay.
+		return fmt.Errorf("Rex API revision %d is newer than the tested %d; the saved state is kept, not replayed", who.APIRevision, daemon.TestedAPI)
+	}
 	res, err := replay.Run(dir, srv, tty)
 	if err != nil {
 		return err
@@ -379,13 +391,21 @@ func runReplay(args []string) error {
 	}
 	// The variables the pane had set itself. They are printed before the
 	// command, and the hook sets them before anything else it does.
-	user, _ := envsave.LoadUser()
-	back, err := envsave.Restore(dir, user, os.Getenv("REXKEEP_ACTIVATE_VENV") == "1")
+	user, userKnown, _ := envsave.LoadUser()
+	back, err := envsave.Restore(dir, user, userKnown, os.Getenv("REXKEEP_ACTIVATE_VENV") == "1")
 	if err != nil {
 		return err
 	}
+	// Said in the pane whatever happens to the command: the user is about
+	// to work in a pane that looks as before and is not.
+	for _, why := range back.Dropped {
+		fmt.Fprintf(tty, "\x1b[2mrexkeep: not restored: %s\x1b[0m\r\n", why)
+	}
 	for _, v := range back.Vars {
 		fmt.Printf("env\t%s=%s\n", v.Name, v.Value)
+	}
+	for _, name := range back.Unset {
+		fmt.Printf("unset\t%s\n", name)
 	}
 	if back.Venv != "" && envsave.ValidValue(back.Venv) {
 		fmt.Printf("venv\t%s\n", back.Venv)
@@ -612,6 +632,13 @@ func doctor() error {
 		ok(perr == nil, "policy file", fmt.Sprintf("%s %v", p, errText(perr)))
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		ok(false, "policy file", fmt.Sprintf("%s %v; nothing runs by itself until it can be read", p, err))
+	}
+	if _, known, err := envsave.LoadUser(); err != nil {
+		detail := envsave.UserFile() + ": " + err.Error()
+		if !known {
+			detail += "; no variables are saved until it can be read"
+		}
+		ok(false, "variable names file", detail)
 	}
 	// Asks the kubectl binary for its option list. This does not contact a
 	// cluster.

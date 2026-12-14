@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // Files of a pane, in its block directory:
@@ -23,12 +25,34 @@ import (
 // A variable a restore set before that prompt is not part of the baseline
 // just because it is there: it keeps the baseline value it had before the
 // restart, so it goes on counting as changed by the pane.
+//
+// Each prompt starts a Save of its own in the background. They take turns,
+// and one that finds no baseline yet waits a moment for the one that takes
+// it, so that a quick second prompt is not lost.
 func Save(blockDir string, environ, user []string, base bool) error {
 	live := filepath.Join(blockDir, "live")
 	if err := os.MkdirAll(live, 0o700); err != nil {
 		return err
 	}
-	cur := Pick(environ, user)
+	for try := 0; ; try++ {
+		done, err := save(blockDir, live, environ, user, base)
+		if done || err != nil || try >= 10 {
+			return err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func save(blockDir, live string, environ, user []string, base bool) (done bool, err error) {
+	lock, err := os.OpenFile(filepath.Join(blockDir, "env.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return false, err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return false, err
+	}
+	cur, unknown := Pick(environ, user)
 	if base {
 		baseline := map[string]string{}
 		for n, v := range cur {
@@ -51,13 +75,13 @@ func Save(blockDir string, environ, user []string, base bool) error {
 		// The baseline first: once it is there, the list of applied names
 		// has done its work, and a crash in between repeats this step.
 		if err := write(filepath.Join(live, "env_base"), Encode(baseline)); err != nil {
-			return err
+			return false, err
 		}
 		_ = os.Remove(applied)
 	}
 	data, err := os.ReadFile(filepath.Join(live, "env_base"))
 	if err != nil {
-		return nil // no baseline yet: nothing can be told apart
+		return false, nil // no baseline yet: nothing can be told apart
 	}
 	baseline := Decode(data)
 	changed := map[string]string{}
@@ -66,14 +90,20 @@ func Save(blockDir string, environ, user []string, base bool) error {
 			changed[n] = v
 		}
 	}
+	// Set by a startup file and unset in the pane: saved as empty.
+	for n, v := range baseline {
+		if _, has := cur[n]; !has && v != "" && !unknown[n] && Allowed(n, user) {
+			changed[n] = ""
+		}
+	}
 	path := filepath.Join(live, "env")
 	if len(changed) == 0 {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			return err
+			return false, err
 		}
-		return nil
+		return true, nil
 	}
-	return write(path, Encode(changed))
+	return true, write(path, Encode(changed))
 }
 
 // Var is one variable to set in a restored pane.
@@ -82,6 +112,9 @@ type Var struct{ Name, Value string }
 // Restored is what a restored pane gets back.
 type Restored struct {
 	Vars []Var
+	// Unset are variables the pane had unset although a startup file sets
+	// them.
+	Unset []string
 	// Venv is a Python environment to activate, or empty.
 	Venv string
 	// Dropped are saved variables that are not set again, each with the
@@ -93,10 +126,12 @@ type Restored struct {
 // Restore reads the variables saved in blockDir/restored and decides which
 // are set again. activateVenv says whether a saved Python environment is
 // activated; without it VIRTUAL_ENV is dropped, because the variable alone,
-// without the PATH that goes with it, would only mislead.
+// without the PATH that goes with it, would only mislead. userKnown is false
+// when the user's list of names could not be read: a saved name is then not
+// dropped for being absent from it.
 //
 // It also notes the names it gives back, for the next baseline.
-func Restore(blockDir string, user []string, activateVenv bool) (Restored, error) {
+func Restore(blockDir string, user []string, userKnown, activateVenv bool) (Restored, error) {
 	var res Restored
 	applied := filepath.Join(blockDir, "env_applied")
 	data, err := os.ReadFile(filepath.Join(blockDir, "restored", "env"))
@@ -114,8 +149,11 @@ func Restore(blockDir string, user []string, activateVenv bool) (Restored, error
 	for _, n := range names {
 		v := saved[n]
 		switch {
-		case !Allowed(n, user):
+		case Never(n) || userKnown && !Allowed(n, user):
 			res.Dropped = append(res.Dropped, n+" is no longer on the list of saved variables")
+		case v == "":
+			res.Unset = append(res.Unset, n)
+			given = append(given, n)
 		case n == "KUBECONFIG" && !anyFile(v):
 			res.Dropped = append(res.Dropped, "KUBECONFIG names no file that exists")
 		case n == "VIRTUAL_ENV" && !activateVenv:

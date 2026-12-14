@@ -296,9 +296,14 @@ func TestStandsBackWhenRexResumes(t *testing.T) {
 	time.Sleep(7 * time.Second) // long enough to count as a resume that worked
 	p.key("ctrl+c")
 	p.waitPrompt()
-	time.Sleep(4 * time.Second) // longer than the wait before an auto-run
+	time.Sleep(2 * time.Second)
+	// With a wait this long, a command about to run by itself would be
+	// showing its countdown now.
+	if strings.Contains(p.screen(), "any key cancels") {
+		t.Fatal("after the resumed program ended, the saved command is about to run again")
+	}
 	if got := p.program(); got != "zsh" {
-		t.Errorf("after the resumed program ended, %s is running: the saved command ran again", got)
+		t.Errorf("after the resumed program ended, %s is running", got)
 	}
 	if line := strings.TrimSpace(p.lastLine()); line != strings.TrimSpace(prompt) {
 		t.Errorf("something was put at the prompt: %q", line)
@@ -385,6 +390,11 @@ func TestEnvironment(t *testing.T) {
 	}
 	want := "a profile=[" + evil + "] region=[mine] kube=[]"
 
+	// Pane b lost its KUBECONFIG file. At the restart where that is found
+	// the reason is shown; at the one after, nothing says so any more, and
+	// the command is still not run.
+	notes := map[int]string{2: "KUBECONFIG names no file", 3: "not run since"}
+	bRan := "b profile=[] region=[from-zshrc] kube=[" + filepath.Join(h.dir, "kube") + "]"
 	for n := 2; n <= 3; n++ {
 		h.crash()
 		h.start()
@@ -392,21 +402,23 @@ func TestEnvironment(t *testing.T) {
 			return count(h.lines("env.log"), want) == n
 		})
 		a.waitProgram("sleep")
+		b.waitPrompt()
+		h.waitFor(fmt.Sprintf("pane b's command to be at the prompt (start %d)", n), 15*time.Second, func() bool {
+			return strings.HasPrefix(strings.TrimSpace(b.lastLine()), strings.TrimSpace(prompt)+" e2e-env b")
+		})
+		h.waitFor(fmt.Sprintf("pane b's reason (start %d)", n), 10*time.Second, func() bool {
+			return strings.Contains(b.screen(), notes[n])
+		})
 		time.Sleep(3 * time.Second)
+		if c := count(h.lines("env.log"), bRan); c != 1 {
+			t.Fatalf("start %d: pane b's command ran %d times, want 1:\n%s", n, c, strings.Join(h.lines("env.log"), "\n"))
+		}
+	}
+	if !strings.Contains(b.screen(), "rexkeep: not restored: KUBECONFIG names no file") {
+		t.Errorf("the lost variable was not named in the pane:\n%s", tail(b.screen()))
 	}
 	if _, err := os.Stat(filepath.Join(h.dir, "pwned")); err == nil {
 		t.Error("something in a saved value was run")
-	}
-
-	b.waitPrompt()
-	if !strings.Contains(b.screen(), "KUBECONFIG names no file") {
-		t.Errorf("pane b shows no reason:\n%s", tail(b.screen()))
-	}
-	if !strings.HasPrefix(strings.TrimSpace(b.lastLine()), strings.TrimSpace(prompt)+" e2e-env b") {
-		t.Errorf("pane b's command is not at the prompt: %q", b.lastLine())
-	}
-	if n := count(h.lines("env.log"), "b profile=[] region=[from-zshrc] kube=["+filepath.Join(h.dir, "kube")+"]"); n != 1 {
-		t.Errorf("pane b's command ran %d times, want 1:\n%s", n, strings.Join(h.lines("env.log"), "\n"))
 	}
 }
 

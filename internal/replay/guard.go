@@ -71,10 +71,18 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 		// The command did run. What shows how long the server lived after
 		// it started? Nothing dated after this server's start counts: the
 		// old shell may have noted its end late.
+		//
+		// The pane's own note is written when its program has exited, which
+		// a program that is slow to die delays. Where the daemon saw the
+		// server go away, the life ends there at the latest.
+		died := serverEnd(filepath.Dir(filepath.Dir(blockDir)), srv)
 		var end time.Time
 		for _, at := range []time.Time{res.EndedAt, res.SeenAt} {
 			if at.After(srv.Started) {
 				continue
+			}
+			if !died.Before(res.RunningAt) && at.After(died) {
+				at = died
 			}
 			if at.After(end) {
 				end = at
@@ -90,9 +98,10 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 		default:
 			led.Held = false
 		}
-	case readLine(declinedPath(blockDir)) == res.Running:
-		// Offered at the last start, and the user stopped it.
-		why = "you stopped this command from starting last time; not started automatically"
+	case strings.TrimSpace(readLine(declinedPath(blockDir))) == strings.TrimSpace(res.Running):
+		// Offered at the last start, and the user stopped it, or the pane
+		// could not be put back the way it was.
+		why = "not started automatically last time, and not run since"
 	case led.Held:
 		// Held earlier, and not run since: nothing new is known about it.
 		why = "not started automatically at the last restart, and not run since"
@@ -113,6 +122,25 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 		why = "rexkeep could not record this start; not started automatically"
 	}
 	return why == "", why
+}
+
+// NoteServerEnd records when the server run instance was seen to go away.
+func NoteServerEnd(root, instance string, at time.Time) error {
+	return writeFile(filepath.Join(root, "server-end"), []byte(instance+"\t"+at.UTC().Format(time.RFC3339Nano)+"\n"))
+}
+
+// serverEnd returns when the run before srv went away, if that was noted,
+// and the zero time otherwise.
+func serverEnd(root string, srv Server) time.Time {
+	id, at, ok := strings.Cut(readLine(filepath.Join(root, "server-end")), "\t")
+	if !ok || id == srv.Instance {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339Nano, at)
+	if err != nil || t.After(srv.Started) {
+		return time.Time{}
+	}
+	return t
 }
 
 // Hold records that cmd must not be started by itself in this pane, for a
