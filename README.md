@@ -64,7 +64,20 @@ When the server stops under a running command, rexkeep looks the command up in a
 | `reattach` | Attached again if the command named a session and it still exists, otherwise prefilled | `tmux`, `zellij` |
 | `resume` | Left to Rex's Program Resume | `claude`, `codex`, `opencode`, `pi`, `gemini`, `copilot`, `crush`, `vibe` |
 | `none` | Scrollback only | `zed`, `code`, `cursor`, JetBrains launchers, `open`, `darwin-rebuild`, `home-manager switch`, `nixos-rebuild`, `rm`, `git push` |
-| `auto` | Run again without asking | `k9s`, `kubefwd`, `stern`, `kubectl port-forward`, `kubectl logs`, `kubectl proxy`; add more with your own rules |
+| `auto` | Run again by itself after a 2-second wait that any key stops | `k9s`, `kubefwd`, `stern`, `kubectl port-forward`, `kubectl logs`, `kubectl proxy`; add more with your own rules |
+
+A command that runs by itself is first shown at the prompt with "resuming in 2 s - any key
+cancels". A key stops it and leaves the command in the line; Enter runs it at once.
+`REXKEEP_AUTO_DELAY` sets the seconds (0 for no wait). Two things stop a loop in which a command
+brings the server down each time it starts:
+
+- If the server stopped within a minute of a command starting, that command is only put at the
+  prompt, with the reason under it, until a run of it lasts longer. A server stop is not traced
+  to one pane, so every command started shortly before it is treated alike.
+- If the server has started three times in five minutes, nothing is run by itself.
+
+A command that was put at the prompt and not yet run is offered again after the next restart.
+In a pane where Rex itself resumes a program, rexkeep's own command is not run.
 
 Of a list such as `cd app && npm run dev`, the last command decides. `sudo`, `env`, `time` and
 leading `VAR=value` words are skipped. Nothing is ever run by itself unless the line was one
@@ -116,7 +129,9 @@ transcript.
 
 Environment: `REXKEEP_DISABLE=1` turns everything off, as does a file named `disabled` in the
 state directory. `REXKEEP_STATE_DIR`, `REXKEEP_REX`, `REXKEEP_SERVER` and `REXKEEP_POLICY`
-override paths. `REXKEEP_LOG=debug` makes the daemon log each capture.
+override paths. `REXKEEP_LOG=debug` makes the daemon log each capture. `REXKEEP_AUTO_DELAY` and
+`REXKEEP_MIN_UPTIME` (seconds, default 2 and 60) set the wait before a command runs by itself
+and how long the server must outlive a command's start for it to do so.
 
 State is kept in `~/Library/Application Support/rexkeep` on macOS and
 `$XDG_STATE_HOME/rexkeep` elsewhere, one directory per pane, readable only by you.

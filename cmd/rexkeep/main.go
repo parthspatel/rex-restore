@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -199,13 +201,15 @@ func decide(cmdline string) (action, command string) {
 	cmdline = strings.TrimSpace(cmdline)
 	var user []policy.Rule
 	broken := false
-	if f, err := os.Open(policyFile()); err == nil {
+	f, err := os.Open(policyFile())
+	if err == nil {
 		user, err = policy.Parse(f)
 		f.Close()
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "rexkeep: %s: %v\n", policyFile(), err)
-			user, broken = nil, true
-		}
+	}
+	// No file is fine. One that is there but cannot be read or parsed is not.
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		fmt.Fprintf(os.Stderr, "rexkeep: %s: %v\n", policyFile(), err)
+		user, broken = nil, true
 	}
 	class := policy.Classify(cmdline, user)
 	// With a rules file that cannot be read, the user's own "prefill" and
@@ -220,7 +224,7 @@ func decide(cmdline string) (action, command string) {
 		return "auto", cmdline
 	case policy.Reattach:
 		if attach, ok := policy.Attach(cmdline, sessionExists); ok {
-			return "auto", attach
+			return "attach", attach
 		}
 		return "prefill", cmdline
 	}
@@ -294,16 +298,42 @@ func runReplay(args []string) error {
 	if res.Cwd != "" && !strings.ContainsAny(res.Cwd, "\t\n") {
 		fmt.Printf("cd\t%s\n", res.Cwd)
 	}
-	if res.Running != "" {
-		if action, cmd := decide(res.Running); action != "none" && cmd != "" && !strings.ContainsAny(cmd, "\n\r") {
-			fmt.Printf("%s\t%s\n", action, cmd)
+	if !res.Replayed {
+		return nil
+	}
+	guard := replay.DefaultGuard
+	if s, err := strconv.Atoi(os.Getenv("REXKEEP_MIN_UPTIME")); err == nil && s >= 0 {
+		guard.MinUptime = time.Duration(s) * time.Second
+	}
+	starts := replay.NoteStart(root, srv, guard.Window)
+	action, cmd := "none", ""
+	if res.Running != "" && !strings.ContainsAny(res.Running, "\t\n\r") {
+		action, cmd = decide(res.Running)
+	}
+	if action == "none" || cmd == "" || strings.ContainsAny(cmd, "\t\n\r") {
+		replay.Forget(dir)
+		return nil
+	}
+	if action == "auto" || action == "attach" {
+		if ok, why := guard.Allow(dir, res, srv, starts); !ok {
+			action, cmd = "prefill", res.Running
+			fmt.Printf("note\t%s\n", why)
 		}
 	}
+	// Remembered until the user runs or replaces it, so that a second restart
+	// before then offers it again.
+	if err := state.WriteAtomic(filepath.Join(dir, "pending"), []byte(res.Running+"\n")); err != nil {
+		return err
+	}
+	fmt.Printf("%s\t%s\n", action, cmd)
 	return nil
 }
 
 // sessionExists asks tmux or zellij whether a session is still running.
-func sessionExists(program string, global []string, name string) bool {
+// It is a variable so that tests can answer without either program.
+var sessionExists = sessionExistsReal
+
+func sessionExistsReal(program string, global []string, name string) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	switch program {

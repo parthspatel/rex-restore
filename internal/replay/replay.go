@@ -34,9 +34,15 @@ type Server struct {
 
 // Result is what the shell hook should do after the output was printed.
 type Result struct {
-	Printed bool
-	Cwd     string // directory to change to, or empty
-	Running string // command that was running when the server stopped, or empty
+	Replayed bool   // this call claimed the saved state for the current run
+	Printed  bool   // scrollback was printed
+	Cwd      string // directory to change to, or empty
+	// Running is the command to offer again: the one that was running when
+	// the server stopped, or one offered at an earlier start that the user
+	// has neither run nor replaced since.
+	Running   string
+	RunningAt time.Time // when that command started; zero if it never ran
+	EndedAt   time.Time // when the pane lost its terminal; zero if unknown
 }
 
 // Stale reports whether live/ holds state and all of it predates since: it
@@ -94,7 +100,8 @@ func Settle(blockDir string, since time.Time) (bool, error) {
 			// "running" is authoritative in live/: without it, no command was
 			// in flight, whatever the older generation says.
 			_ = os.Remove(filepath.Join(restored, "running"))
-			for _, name := range []string{"cwd", "last_cmd", "running"} {
+			_ = os.Remove(filepath.Join(restored, "ended"))
+			for _, name := range []string{"cwd", "last_cmd", "running", "ended"} {
 				if exists(filepath.Join(live, name)) {
 					_ = os.Rename(filepath.Join(live, name), filepath.Join(restored, name))
 				}
@@ -162,7 +169,7 @@ func Run(blockDir string, srv Server, out io.Writer) (Result, error) {
 	if err := os.WriteFile(marker, []byte(srv.Instance+"\n"), 0o600); err != nil {
 		return Result{}, err
 	}
-	var res Result
+	res := Result{Replayed: true}
 	if data, err := os.ReadFile(filepath.Join(restored, "scrollback.vt")); err == nil && len(data) > 0 {
 		stamp := ""
 		if s := readLine(filepath.Join(restored, "stamp")); s != "" {
@@ -176,7 +183,14 @@ func Run(blockDir string, srv Server, out io.Writer) (Result, error) {
 			res.Cwd = dir
 		}
 	}
-	res.Running = readLine(filepath.Join(restored, "running"))
+	if res.Running = readLine(filepath.Join(restored, "running")); res.Running != "" {
+		res.RunningAt = modTime(filepath.Join(restored, "running"))
+		res.EndedAt = modTime(filepath.Join(restored, "ended"))
+	} else {
+		// Offered at an earlier start and never run: without this, a command
+		// the user had not got round to would vanish at the next restart.
+		res.Running = readLine(filepath.Join(blockDir, "pending"))
+	}
 	return res, nil
 }
 
@@ -190,6 +204,14 @@ func lockDir(blockDir string) (func(), error) {
 		return nil, err
 	}
 	return func() { f.Close() }, nil
+}
+
+func modTime(path string) time.Time {
+	st, err := os.Stat(path)
+	if err != nil {
+		return time.Time{}
+	}
+	return st.ModTime()
 }
 
 func exists(path string) bool {

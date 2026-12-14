@@ -51,11 +51,19 @@ func TestQueueKeepsOneWaiting(t *testing.T) {
 	}
 	second := make(chan func(), 1)
 	go func() {
-		r, err := Queue(dir) // waits for the first
-		if err != nil {
-			t.Error(err)
+		for {
+			r, err := Queue(dir) // waits for the first
+			if errors.Is(err, ErrBusy) {
+				// The probe below held the waiting place for a moment.
+				time.Sleep(time.Millisecond)
+				continue
+			}
+			if err != nil {
+				t.Error(err)
+			}
+			second <- r
+			return
 		}
-		second <- r
 	}()
 	// Wait until the second arrival holds the waiting place. Asking through
 	// Queue itself would take that place and then block behind the first.

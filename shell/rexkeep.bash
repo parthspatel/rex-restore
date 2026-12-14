@@ -59,10 +59,19 @@ fi
 unset _rexkeep_fresh
 
 _rexkeep_cwd=
+_rexkeep_prompts=0
 _rexkeep_precmd() {
   local st=$?
   [ -e "$_rexkeep_root/disabled" ] && return $st
   { : >/dev/tty; } 2>/dev/null || return $st
+  # From the second prompt on, the user has run something: the command
+  # offered at the last restart has been run or passed over.
+  if [ "$_rexkeep_prompts" = 1 ]; then
+    command rm -f -- "$_rexkeep_dir/pending" 2>/dev/null
+    _rexkeep_prompts=2
+  elif [ "$_rexkeep_prompts" = 0 ]; then
+    _rexkeep_prompts=1
+  fi
   command mkdir -p -m 700 -- "$_rexkeep_dir/live" 2>/dev/null
   # Written here and not when the hook loads: a later line of .bashrc may
   # replace PROMPT_COMMAND, and the daemon must then treat the pane as one

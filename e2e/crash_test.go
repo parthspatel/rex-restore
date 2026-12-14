@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -32,10 +31,16 @@ func count(list []string, want string) int {
 // restart restores every pane at once.
 func TestCrashRestore(t *testing.T) {
 	h := newHarness(t)
+	// The commands here run for seconds, not minutes, before the server is
+	// killed. Lower the bar for "the server outlived the command's start".
+	// The wait before an auto-run is long enough for the test to press a key
+	// in it.
+	h.write("rc-extra.zsh", "export REXKEEP_MIN_UPTIME=2 REXKEEP_AUTO_DELAY=8\n")
 	h.start()
 	h.startDaemon()
 
 	hold := h.newPane("hold", "zdot")
+	cancel := h.newPane("cancel", "zdot")
 	auto := h.newPane("auto", "zdot")
 	loop := h.newPane("loop", "zdot")
 	plain := h.newPane("plain", "zdot-plain")
@@ -45,23 +50,21 @@ func TestCrashRestore(t *testing.T) {
 	hold.waitScreen("MARK-42")
 	hold.run("e2e-hold a")
 	auto.run("e2e-auto b")
+	cancel.run("e2e-auto c")
 	loop.run("while :; do date +TICK-%s; sleep 0.2; done")
 	plain.run("echo PLAIN-$((50+5))")
 
 	var mux *pane
-	if _, err := exec.LookPath("tmux"); err == nil {
-		h.tmux = "rk-e2e-" + strconv.Itoa(os.Getpid())
-		if out, err := exec.Command("tmux", "-L", h.tmux, "-f", "/dev/null", "new-session", "-d", "-s", "e2e").CombinedOutput(); err != nil {
-			t.Fatalf("starting a private tmux server: %v: %s", err, out)
-		}
+	if h.startTmux("e2e") {
 		mux = h.newPane("mux", "zdot")
-		mux.run("tmux -L " + h.tmux + " attach -t e2e")
+		mux.run("tmux -S " + h.tmux + " attach -t e2e")
 		mux.waitProgram("tmux")
 	}
 
 	hold.waitProgram("sleep")
 	auto.waitProgram("sleep")
-	h.waitFor("the first runs to be noted", 10*time.Second, func() bool { return len(h.ranLog()) == 2 })
+	cancel.waitProgram("sleep")
+	h.waitFor("the first runs to be noted", 10*time.Second, func() bool { return len(h.ranLog()) == 3 })
 	h.waitFor("the hold pane's output to be saved", 20*time.Second, func() bool { return hold.saved("MARK-42") })
 	h.waitFor("the loop pane to be saved by the daemon", 20*time.Second, func() bool { return loop.saved("TICK-") })
 	// A pane without a hook is saved by the daemon's sweep alone.
@@ -73,7 +76,21 @@ func TestCrashRestore(t *testing.T) {
 	killed := h.crash()
 	h.start()
 
+	t.Run("a key during the wait stops an auto command", func(t *testing.T) {
+		defer h.in(t)()
+		cancel.waitScreen("any key cancels")
+		h.mustRex("send", "-b", cancel.block, "x")
+		h.waitFor("the key to be typed after the command", 10*time.Second, func() bool {
+			return strings.TrimSpace(cancel.lastLine()) == strings.TrimSpace(prompt)+" e2e-auto cx"
+		})
+		time.Sleep(9 * time.Second) // longer than the wait
+		if n := count(h.ranLog(), "e2e-auto_c"); n != 1 {
+			t.Errorf("e2e-auto c ran %d times, want 1", n)
+		}
+	})
+
 	t.Run("output and directory come back, once", func(t *testing.T) {
+		defer h.in(t)()
 		hold.waitPrompt()
 		screen := hold.screen()
 		if !strings.Contains(screen, "MARK-42") {
@@ -88,6 +105,7 @@ func TestCrashRestore(t *testing.T) {
 	})
 
 	t.Run("a running command is put at the prompt, not run", func(t *testing.T) {
+		defer h.in(t)()
 		hold.waitPrompt()
 		h.waitFor("the command to appear at the prompt", 10*time.Second, func() bool {
 			return strings.TrimSpace(hold.lastLine()) == strings.TrimSpace(prompt)+" e2e-hold a"
@@ -102,6 +120,7 @@ func TestCrashRestore(t *testing.T) {
 	})
 
 	t.Run("an auto command runs again by itself", func(t *testing.T) {
+		defer h.in(t)()
 		h.waitFor("e2e-auto to run again", 30*time.Second, func() bool { return count(h.ranLog(), "e2e-auto_b") == 2 })
 		auto.waitProgram("sleep")
 		if n := strings.Count(auto.screen(), divider); n != 1 {
@@ -110,6 +129,7 @@ func TestCrashRestore(t *testing.T) {
 	})
 
 	t.Run("a busy pane loses little", func(t *testing.T) {
+		defer h.in(t)()
 		loop.waitPrompt()
 		screen := loop.screen()
 		at := strings.Index(screen, divider)
@@ -132,6 +152,7 @@ func TestCrashRestore(t *testing.T) {
 	})
 
 	t.Run("a pane without a hook is left alone", func(t *testing.T) {
+		defer h.in(t)()
 		plain.waitPrompt()
 		if strings.Contains(plain.screen(), divider) {
 			t.Error("something was replayed into a pane that has no hook")
@@ -145,11 +166,13 @@ func TestCrashRestore(t *testing.T) {
 
 	if mux != nil {
 		t.Run("a tmux session is attached again", func(t *testing.T) {
+			defer h.in(t)()
 			mux.waitProgram("tmux")
 		})
 	}
 
 	t.Run("a shell that replaces itself does not replay again", func(t *testing.T) {
+		defer h.in(t)()
 		hold.key("ctrl+u")
 		hold.run(" print REPLACED-$((60+6)); exec zsh")
 		hold.waitScreen("REPLACED-66")
@@ -160,6 +183,7 @@ func TestCrashRestore(t *testing.T) {
 	})
 
 	t.Run("a clean restart replays too, with one divider", func(t *testing.T) {
+		defer h.in(t)()
 		hold.run("echo CLEAN-$((70+7))")
 		h.waitFor("the new output to be saved", 20*time.Second, func() bool { return hold.saved("CLEAN-77") })
 		h.stop()
@@ -191,4 +215,82 @@ func sameDir(a, b string) bool {
 		return a == b
 	}
 	return ra == rb
+}
+
+// TestGuardHoldsQuickDeath: a command whose server died seconds after it
+// started is not started again by itself, and the offer survives a second
+// restart during which the user did nothing.
+func TestGuardHoldsQuickDeath(t *testing.T) {
+	h := newHarness(t)
+	h.start()
+	h.startDaemon()
+	p := h.newPane("guard", "zdot")
+	p.run("e2e-auto g")
+	p.waitProgram("sleep")
+	h.waitFor("the first run to be noted", 10*time.Second, func() bool { return len(h.ranLog()) == 1 })
+
+	offered := func(when string) {
+		t.Helper()
+		p.waitPrompt()
+		h.waitFor("the command to be at the prompt "+when, 15*time.Second, func() bool {
+			return strings.HasPrefix(strings.TrimSpace(p.lastLine()), strings.TrimSpace(prompt)+" e2e-auto g")
+		})
+		time.Sleep(3 * time.Second) // longer than the wait before an auto-run
+		if n := count(h.ranLog(), "e2e-auto_g"); n != 1 {
+			t.Fatalf("%s: e2e-auto g ran %d times, want 1", when, n)
+		}
+	}
+
+	h.crash()
+	h.start()
+	offered("after the first restart")
+	if !strings.Contains(p.screen(), "not started automatically") {
+		t.Errorf("no reason shown:\n%s", tail(p.screen()))
+	}
+
+	// The user does nothing, and the server dies again.
+	h.crash()
+	h.start()
+	offered("after the second restart")
+
+	// Enter runs it, and the offer is then spent.
+	p.key("enter")
+	h.waitFor("the command to run on Enter", 10*time.Second, func() bool { return count(h.ranLog(), "e2e-auto_g") == 2 })
+	if _, err := os.Stat(filepath.Join(p.dir(), "pending")); !os.IsNotExist(err) {
+		t.Error("the offer was kept after the user ran it")
+	}
+}
+
+// TestStandsBackWhenRexResumes: Rex itself starts a program again in a pane
+// (here through a detect rule). The command rexkeep saved for that pane must
+// not run a second time when the resumed program ends.
+func TestStandsBackWhenRexResumes(t *testing.T) {
+	h := newHarness(t)
+	h.write("init.lua", `rex.set("resume.trust.sleeper", { command = { "sleep", "600" }, detect = true })`+"\n")
+	h.write("policy", "auto sleep\n")
+	h.write("rc-extra.zsh", "export REXKEEP_MIN_UPTIME=2\n")
+	h.start()
+	h.startDaemon()
+	p := h.newPane("resumed", "zdot")
+	p.run("sleep 600")
+	p.waitProgram("sleep")
+	time.Sleep(4 * time.Second) // outlive REXKEEP_MIN_UPTIME, and let Rex detect it
+
+	h.crash()
+	h.start()
+	// Rex runs the program again by itself; the shell never shows a prompt.
+	p.waitProgram("sleep")
+	if strings.Contains(p.lastLine(), "any key cancels") {
+		t.Fatal("rexkeep started its own countdown in a pane Rex resumed")
+	}
+	time.Sleep(7 * time.Second) // long enough to count as a resume that worked
+	p.key("ctrl+c")
+	p.waitPrompt()
+	time.Sleep(4 * time.Second) // longer than the wait before an auto-run
+	if got := p.program(); got != "zsh" {
+		t.Errorf("after the resumed program ended, %s is running: the saved command ran again", got)
+	}
+	if line := strings.TrimSpace(p.lastLine()); line != strings.TrimSpace(prompt) {
+		t.Errorf("something was put at the prompt: %q", line)
+	}
 }

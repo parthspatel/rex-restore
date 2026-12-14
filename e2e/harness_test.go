@@ -35,13 +35,14 @@ type harness struct {
 	env     []string
 	server  *exec.Cmd
 	daemon  *exec.Cmd
-	tmux    string // name of the private tmux server, if one was started
+	tmux    string // socket of the private tmux server, if one was started
 }
 
 // passEnv are the only variables of the caller that reach the server, its
 // panes and the client calls. In particular nothing that names another Rex
-// server or changes rexkeep's behaviour gets through.
-var passEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR", "SHELL", "__NIX_DARWIN_SET_ENVIRONMENT_DONE"}
+// server or changes rexkeep's behaviour gets through. SHELL is not passed: the
+// panes always run zsh, whatever the caller's login shell is.
+var passEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR", "__NIX_DARWIN_SET_ENVIRONMENT_DONE"}
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
@@ -75,7 +76,12 @@ func newHarness(t *testing.T) *harness {
 			h.env = append(h.env, name+"="+v)
 		}
 	}
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("SKIP: zsh not found")
+	}
 	h.env = append(h.env,
+		"SHELL="+zsh,
 		"ZDOTDIR="+filepath.Join(dir, "zdot"),
 		"REXKEEP_SERVER="+h.addr(),
 		"REXKEEP_STATE_DIR="+filepath.Join(dir, "rk"),
@@ -124,6 +130,33 @@ func newHarness(t *testing.T) *harness {
 }
 
 func (h *harness) addr() string { return "unix://" + h.sock }
+
+// in makes the helpers report to a subtest until the returned function runs,
+// so a failed wait ends that subtest and not its parent from the wrong
+// goroutine's point of view. Use as: defer h.in(t)()
+func (h *harness) in(t *testing.T) func() {
+	prev := h.t
+	h.t = t
+	return func() { h.t = prev }
+}
+
+// startTmux starts a tmux server of its own for the test: socket in the work
+// directory, no configuration file, the harness environment, and a shell
+// that reads no rc file. It returns false when tmux is not installed.
+func (h *harness) startTmux(session string) bool {
+	h.t.Helper()
+	if _, err := exec.LookPath("tmux"); err != nil {
+		return false
+	}
+	h.tmux = filepath.Join(h.dir, "tmux.sock")
+	cmd := exec.Command("tmux", "-S", h.tmux, "-f", "/dev/null", "new-session", "-d", "-s", session, "zsh -f")
+	cmd.Env = h.env
+	cmd.Dir = h.dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		h.t.Fatalf("starting a private tmux server: %v: %s", err, out)
+	}
+	return true
+}
 
 func (h *harness) write(name, data string) {
 	h.t.Helper()
@@ -242,7 +275,9 @@ func (h *harness) cleanup() {
 		h.stop()
 	}
 	if h.tmux != "" {
-		_ = exec.Command("tmux", "-L", h.tmux, "kill-server").Run()
+		kill := exec.Command("tmux", "-S", h.tmux, "kill-server")
+		kill.Env = h.env
+		_ = kill.Run()
 	}
 	if h.t.Failed() {
 		for _, name := range []string{"daemon.log", "server.log"} {
@@ -315,8 +350,16 @@ func (p *pane) screen() string {
 	return out
 }
 
+// lastLine returns the prompt line the pane ends with, or its last line if
+// there is none. A message from the line editor sits under the prompt, so
+// the prompt is looked for in the last few lines.
 func (p *pane) lastLine() string {
 	lines := strings.Split(strings.TrimRight(p.screen(), "\n "), "\n")
+	for i := len(lines) - 1; i >= 0 && i >= len(lines)-3; i-- {
+		if strings.HasPrefix(lines[i], strings.TrimSpace(prompt)) {
+			return lines[i]
+		}
+	}
 	return lines[len(lines)-1]
 }
 

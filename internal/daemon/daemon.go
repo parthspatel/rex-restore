@@ -286,11 +286,21 @@ func (d *daemon) housekeep(ctx context.Context) {
 	}
 	d.mu.Unlock()
 
-	// Still following the same server run after the grace period, so the pane
-	// really was closed: a stopping server would have ended the stream.
-	for _, id := range gone {
-		if dir, err := state.BlockDir(d.root, id); err == nil && os.RemoveAll(dir) == nil {
-			d.log.Debug("removed state of closed block", "block", short(id))
+	// Still following the same server run after the grace period, so the
+	// server is not on its way down. Ask it before deleting anything: a pane
+	// that moved to another session was closed in the old one and is still
+	// there. Without an answer, nothing is deleted.
+	if len(gone) > 0 {
+		if present, ok := d.list(ctx); ok {
+			for _, id := range gone {
+				if present[strings.TrimPrefix(id, "block:")] {
+					d.probe(ctx, id) // still open: track it again
+					continue
+				}
+				if dir, err := state.BlockDir(d.root, id); err == nil && os.RemoveAll(dir) == nil {
+					d.log.Debug("removed state of closed block", "block", short(id))
+				}
+			}
 		}
 	}
 	if collect {
@@ -346,7 +356,7 @@ func (d *daemon) probe(ctx context.Context, id string) {
 	if err := d.cli.BlockCall(ctx, id, "process", struct{}{}, &p); err != nil {
 		d.log.Debug("cannot read process", "block", short(id), "err", err)
 	}
-	d.setForeground(id, p)
+	d.setForeground(id, p, false)
 }
 
 // programName picks the name the user would recognise. argv0 comes first:
@@ -362,12 +372,19 @@ func programName(p process) string {
 	return strings.TrimPrefix(filepath.Base(name), "-")
 }
 
-func (d *daemon) setForeground(id string, p process) {
+// setForeground records what a block is running. An event (fromEvent) for a
+// block that has just closed is ignored: closing a pane ends its program,
+// and that last change must not bring the block back. housekeep decides
+// whether the block is really gone.
+func (d *daemon) setForeground(id string, p process, fromEvent bool) {
 	name := programName(p)
 	busy := name != "" && !shells[name]
 	now := d.now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if _, closed := d.closed[id]; closed && fromEvent {
+		return
+	}
 	b := d.blocks[id]
 	if b == nil {
 		b = &block{}
@@ -417,7 +434,8 @@ func (d *daemon) handle(line []byte) {
 		}
 		if json.Unmarshal(se.Event.Payload, &p) == nil && p.BlockID != "" &&
 			(p.CreatorName == "" || p.CreatorName == terminalCreator) {
-			d.setForeground(p.BlockID, process{})
+			// A new block, or one arriving from another session.
+			d.setForeground(p.BlockID, process{}, false)
 		}
 	case "block_closed":
 		var p struct {
@@ -439,7 +457,7 @@ func (d *daemon) handle(line []byte) {
 		if be.Name == "process_changed" {
 			var p process
 			if json.Unmarshal(be.Payload, &p) == nil {
-				d.setForeground(be.BlockID, p)
+				d.setForeground(be.BlockID, p, true)
 			}
 		}
 	}
@@ -449,7 +467,7 @@ func (d *daemon) handle(line []byte) {
 // is on its way down, that state is exactly what the next start needs.
 // housekeep deletes it after CloseGrace, if the same server run is still
 // being followed then. A block that moves to another session is closed in the
-// old one and then seen again, which takes it off the list.
+// old one; housekeep asks the server before deleting, and finds it there.
 //
 // The event carries only the block ID at API revision 31, so every close is
 // treated alike.

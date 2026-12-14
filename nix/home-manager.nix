@@ -15,6 +15,7 @@ let
   bin = "${cfg.package}/bin/rexkeep";
   hook = shell: ''
     export REXKEEP_BIN=${lib.escapeShellArg bin}
+    ${lib.optionalString (cfg.autoDelay != 2) "export REXKEEP_AUTO_DELAY=${toString cfg.autoDelay}"}
     source ${cfg.package}/share/rexkeep/rexkeep.${shell}
   '';
   logDir = "${config.home.homeDirectory}/Library/Logs/rexkeep";
@@ -40,6 +41,15 @@ in
       type = lib.types.bool;
       default = true;
       description = "Load the hook in the generated .bashrc.";
+    };
+
+    autoDelay = lib.mkOption {
+      type = lib.types.ints.between 0 60;
+      default = 2;
+      description = ''
+        Seconds a command waits at the prompt before it is run again by
+        itself. Any key in that time stops it. 0 runs it at once.
+      '';
     };
 
     daemon.enable = lib.mkOption {

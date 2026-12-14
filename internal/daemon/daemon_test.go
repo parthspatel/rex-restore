@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"os"
@@ -113,44 +114,66 @@ func TestHandleEvents(t *testing.T) {
 	if _, ok := d.closed[blockB]; !ok {
 		t.Error("a closed block is not scheduled for deletion")
 	}
-	// A block that moves to another session closes and then shows up again.
-	d.handle(rextest.ProcessChanged(sess, blockB, terminalCreator, "zsh", "-zsh", 9))
-	if _, ok := d.closed[blockB]; ok {
-		t.Error("a block seen again is still scheduled for deletion")
+	// Closing a pane ends its program. That last change must not bring the
+	// block back.
+	d.handle(rextest.ProcessChanged(sess, blockB, terminalCreator, "", "", 0))
+	if _, ok := d.closed[blockB]; !ok || d.blocks[blockB] != nil {
+		t.Error("an event after the close brought the block back")
 	}
+	// A block arriving in another session does.
+	d.handle(rextest.BlockCreated(sess, blockB))
+	if _, ok := d.closed[blockB]; ok || d.blocks[blockB] == nil {
+		t.Error("a block created again is still scheduled for deletion")
+	}
+}
+
+// slowScreen makes every block show text, and each capture take took.
+func (f *fixture) slowScreen(text string, took time.Duration) {
+	f.rex.On("modes", map[string]string{"screen": "primary"})
+	f.rex.OnFunc("format", func(json.RawMessage) (any, error) {
+		f.clk.advance(took)
+		return map[string]any{"content": text}, nil
+	})
 }
 
 func TestScheduleBusyAndIdle(t *testing.T) {
 	f := newFixture(t)
 	d, clk := f.d, f.clk
+	ctx := context.Background()
+	f.slowScreen("out\n", 10*time.Millisecond)
 
 	d.handle(rextest.ProcessChanged(sess, blockA, terminalCreator, "sleep", "sleep", 42))
 	// The first look at a pane is immediate (it has never been swept).
-	if got := ids(d.schedule()); len(got) != 1 || got[0] != blockA {
+	jobs := d.schedule()
+	if got := ids(jobs); len(got) != 1 || got[0] != blockA {
 		t.Fatalf("first schedule = %v", got)
 	}
 	if got := d.schedule(); len(got) != 0 {
 		t.Fatalf("a capture in flight was scheduled again: %v", ids(got))
 	}
-	d.finish(blockA, clk.t)
+	d.capture(ctx, jobs[0])
+	if b := d.blocks[blockA]; b.inflight || d.running != 0 || !b.swept.Equal(clk.t) || !b.due.Equal(clk.t.Add(d.cfg.BusyInterval)) {
+		t.Fatalf("after a capture: inflight=%v running=%d swept=%v due=%v now=%v", b.inflight, d.running, b.swept, b.due, clk.t)
+	}
 
 	clk.advance(d.cfg.BusyInterval / 2)
 	if got := d.schedule(); len(got) != 0 {
 		t.Fatalf("scheduled before the busy interval: %v", ids(got))
 	}
 	clk.advance(d.cfg.BusyInterval)
-	jobs := d.schedule()
+	jobs = d.schedule()
 	if len(jobs) != 1 || !jobs[0].active || jobs[0].program != "sleep" || jobs[0].pid != 42 {
 		t.Fatalf("busy pane not scheduled after the interval: %+v", jobs)
 	}
-	d.finish(blockA, clk.t)
+	d.capture(ctx, jobs[0])
 
 	// Back at the prompt: one look at once, then only the idle sweep.
 	d.handle(rextest.ProcessChanged(sess, blockA, terminalCreator, "zsh", "-zsh", 7))
-	if got := d.schedule(); len(got) != 1 {
-		t.Fatalf("no capture when the command ended: %v", ids(got))
+	jobs = d.schedule()
+	if len(jobs) != 1 {
+		t.Fatalf("no capture when the command ended: %v", ids(jobs))
 	}
-	d.finish(blockA, clk.t)
+	d.capture(ctx, jobs[0])
 	clk.advance(3 * d.cfg.BusyInterval)
 	if got := d.schedule(); len(got) != 0 {
 		t.Fatalf("idle pane scheduled before the sweep: %v", ids(got))
@@ -161,16 +184,19 @@ func TestScheduleBusyAndIdle(t *testing.T) {
 	}
 }
 
-// finish does what capture does when it ends, without capturing.
-func (d *daemon) finish(id string, at time.Time) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.running--
-	b := d.blocks[id]
-	b.inflight = false
-	b.swept = at
-	if d.active(b, at) {
-		b.due = at.Add(d.cfg.BusyInterval)
+// A slow capture pushes the next one out, so a pane with a large scrollback
+// is not captured back to back.
+func TestCaptureBacksOffAfterASlowCapture(t *testing.T) {
+	f := newFixture(t)
+	d, clk := f.d, f.clk
+	took := 800 * time.Millisecond
+	f.slowScreen("out\n", took)
+	d.handle(rextest.ProcessChanged(sess, blockA, terminalCreator, "sleep", "sleep", 42))
+	jobs := d.schedule()
+	d.capture(context.Background(), jobs[0])
+	want := clk.t.Add(time.Duration(d.cfg.BackoffFactor) * took)
+	if got := d.blocks[blockA].due; !got.Equal(want) {
+		t.Errorf("next capture due %v after the capture ended, want %v", got.Sub(clk.t), want.Sub(clk.t))
 	}
 }
 
@@ -214,6 +240,9 @@ func TestCaptureIgnoresResultFromEarlierRun(t *testing.T) {
 	d.capture(context.Background(), jobs[0])
 	if b := d.blocks[blockA]; !b.inflight || !b.swept.IsZero() {
 		t.Errorf("a capture started for an earlier server run changed the block: %+v", b)
+	}
+	if d.running != 1 {
+		t.Errorf("running = %d, want 1: the earlier capture's slot was not given back", d.running)
 	}
 }
 
@@ -293,23 +322,36 @@ func TestCaptureOnceWhoSavesThePane(t *testing.T) {
 	}
 }
 
+// sessions makes the fake server list the given blocks in one session.
+func (f *fixture) sessions(blocks ...string) {
+	list := []any{}
+	for _, id := range blocks {
+		list = append(list, map[string]string{"block_id": id, "creator_name": terminalCreator})
+	}
+	f.rex.OnCommand("ls --json", map[string]any{"sessions": []map[string]string{{"session_id": sess}}})
+	f.rex.OnCommand("session inspect "+sess+" --json", map[string]any{"windows": []any{map[string]any{
+		"layers": []any{map[string]any{"blocks": list}},
+	}}})
+}
+
 func TestHousekeepDeletesClosedBlocksAfterGrace(t *testing.T) {
 	f := newFixture(t)
 	d, clk := f.d, f.clk
+	f.rex.On("process", map[string]any{"foreground": map[string]any{"pid": 5, "name": "zsh", "argv0": "-zsh"}})
 	for _, id := range []string{blockA, blockB} {
 		write(t, filepath.Join(f.dir(id), "live", "cwd"), "/tmp\n", time.Time{})
 		d.handle(rextest.BlockCreated(sess, id))
 		d.handle(rextest.BlockClosed(sess, id))
 	}
 	d.collected = true // not under test here
+	// A closed. B moved to another session and has sent nothing since.
+	f.sessions(blockB)
 
 	clk.advance(d.cfg.CloseGrace / 2)
 	d.housekeep(context.Background())
 	if _, err := os.Stat(f.dir(blockA)); err != nil {
 		t.Fatal("state deleted before the grace period ended")
 	}
-	// B turns out to have moved, not closed.
-	d.handle(rextest.ProcessChanged(sess, blockB, terminalCreator, "zsh", "-zsh", 5))
 
 	clk.advance(d.cfg.CloseGrace)
 	d.housekeep(context.Background())
@@ -317,7 +359,24 @@ func TestHousekeepDeletesClosedBlocksAfterGrace(t *testing.T) {
 		t.Error("state of a closed block was kept")
 	}
 	if _, err := os.Stat(f.dir(blockB)); err != nil {
-		t.Error("state of a block that came back was deleted")
+		t.Error("state of a block that is still in a session was deleted")
+	}
+	if d.blocks[blockB] == nil {
+		t.Error("a block that is still in a session is no longer tracked")
+	}
+}
+
+func TestHousekeepDeletesNothingWithoutAnAnswer(t *testing.T) {
+	f := newFixture(t)
+	d, clk := f.d, f.clk
+	write(t, filepath.Join(f.dir(blockA), "live", "cwd"), "/tmp\n", time.Time{})
+	d.handle(rextest.BlockCreated(sess, blockA))
+	d.handle(rextest.BlockClosed(sess, blockA))
+	d.collected = true
+	clk.advance(2 * d.cfg.CloseGrace)
+	d.housekeep(context.Background()) // the fake has no reply for "ls --json"
+	if _, err := os.Stat(f.dir(blockA)); err != nil {
+		t.Error("state was deleted although the server could not be asked")
 	}
 }
 
@@ -336,12 +395,7 @@ func TestCollectRemovesOnlyOldAbsentBlocks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f.rex.OnCommand("ls --json", map[string]any{"sessions": []map[string]string{{"session_id": sess}}})
-	f.rex.OnCommand("session inspect "+sess+" --json", map[string]any{"windows": []any{map[string]any{
-		"layers": []any{map[string]any{"blocks": []any{
-			map[string]string{"block_id": blockB, "creator_name": terminalCreator},
-		}}},
-	}}})
+	f.sessions(blockB)
 
 	d.housekeep(context.Background())
 	if _, err := os.Stat(f.dir(blockA)); err != nil {

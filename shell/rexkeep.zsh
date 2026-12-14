@@ -45,6 +45,7 @@ typeset -g _rexkeep_dir="$_rexkeep_root/blocks/${REX_BLOCK#block:}"
 [[ -e $_rexkeep_root/disabled ]] && return 0
 
 zmodload -F zsh/files b:zf_mv b:zf_mkdir b:zf_rm b:zf_chmod 2>/dev/null
+zmodload -F zsh/datetime p:EPOCHSECONDS 2>/dev/null
 
 # Write one line to a file in live/ through a rename, so a reader (or a crash)
 # never sees half a line. Uses builtins only: no fork per prompt.
@@ -62,18 +63,61 @@ _rexkeep_put() {
 # This happens in the line editor, once it starts, and only if nothing has
 # been typed yet. Keys typed while the shell was starting must never end up
 # running a command the user has not seen.
+#
+# A command that is to run by itself waits REXKEEP_AUTO_DELAY seconds first
+# (2 by default, 0 for none). Any key in that time stops it: the command
+# stays in the line, and the key does what it normally does.
 _rexkeep_line_init() {
+  emulate -L zsh
   add-zle-hook-widget -d line-init _rexkeep_line_init
-  local cmd=$_rexkeep_cmd run=$_rexkeep_run
-  unset _rexkeep_cmd _rexkeep_run
+  local cmd=${_rexkeep_cmd-} run=${_rexkeep_run-0} note=${_rexkeep_note-} key wait intr=0
+  local -i foreign=${_rexkeep_foreign--1}
+  unset _rexkeep_cmd _rexkeep_run _rexkeep_note _rexkeep_foreign
   [[ -n $cmd ]] || return 0
+  if (( foreign >= 0 )); then
+    # A command ran before the line editor first started: Rex resumed a
+    # program in this pane, and it has now ended. If it ran for a while, the
+    # pane has moved on and the saved command is dropped. If it ended at
+    # once, the resume failed, and the saved command is the way back; it is
+    # shown, never run.
+    if (( SECONDS - foreign > 5 )); then
+      zf_rm -f -- "$_rexkeep_dir/pending" 2>/dev/null
+      return 0
+    fi
+    run=0
+  fi
   if [[ -n $BUFFER ]] || (( PENDING + ${KEYS_QUEUED_COUNT:-0} )); then
     zle -M "rexkeep: was running: $cmd"
     return 0
   fi
   BUFFER=$cmd
   CURSOR=$#BUFFER
-  [[ $run == 1 ]] && zle accept-line
+  if [[ $run == 0 ]]; then
+    [[ -n $note ]] && zle -M "rexkeep: $note"
+    return 0
+  fi
+  # A typing mistake in the setting must not remove the wait.
+  wait=${REXKEEP_AUTO_DELAY-2}
+  [[ $wait == <0-60> ]] || wait=2
+  # Attaching to a session that is still running is not worth a wait.
+  [[ $run == attach ]] && wait=0
+  if (( wait > 0 )); then
+    setopt localtraps
+    trap 'intr=1' INT
+    # With bracketed paste on, pasted text arrives as one sequence and is
+    # handed to the paste widget below, instead of its first line being run.
+    print -n -- "${zle_bracketed_paste[1]-}"
+    zle -M "rexkeep: resuming in $wait s - any key cancels"
+    zle -R
+    if read -t $wait -k 1 key; then
+      zle -M ''
+      zle -U -- "$key"
+      return 0
+    fi
+    zle -M ''
+    (( intr )) && return 0
+  fi
+  zle accept-line
 }
 # Registered from the first precmd, after the rest of .zshrc has run, so a
 # zle-line-init the user defines there is wrapped and not lost.
@@ -97,6 +141,8 @@ _rexkeep_replay() {
       cd$'\t'*)      builtin cd -q -- "${line#*$'\t'}" 2>/dev/null ;;
       prefill$'\t'*) typeset -g _rexkeep_cmd="${line#*$'\t'}" _rexkeep_run=0 ;;
       auto$'\t'*)    typeset -g _rexkeep_cmd="${line#*$'\t'}" _rexkeep_run=1 ;;
+      attach$'\t'*)  typeset -g _rexkeep_cmd="${line#*$'\t'}" _rexkeep_run=attach ;;
+      note$'\t'*)    typeset -g _rexkeep_note="${line#*$'\t'}" ;;
     esac
   done
   return 0
@@ -122,6 +168,18 @@ unset _rexkeep_fresh
 # A command typed with a leading space is left out, as in the shell history.
 _rexkeep_preexec() {
   [[ -e $_rexkeep_root/disabled ]] && return 0
+  if [[ -n ${_rexkeep_cmd-} ]]; then
+    # The line editor has not started yet, so this command was not typed:
+    # Rex is resuming a program in this pane. The saved command must not run
+    # by itself when that program ends; _rexkeep_line_init decides whether it
+    # is still worth showing.
+    [[ -n ${_rexkeep_foreign-} ]] || typeset -g _rexkeep_foreign=$SECONDS
+    typeset -g _rexkeep_run=0
+  else
+    # The user ran something, so the command offered at the last restart has
+    # been either run or passed over.
+    zf_rm -f -- "$_rexkeep_dir/pending" 2>/dev/null
+  fi
   [[ $1 == ' '* || $1 == *$'\n'* ]] && return 0
   _rexkeep_put last_cmd "$1"
   _rexkeep_put running "$1"
@@ -134,7 +192,12 @@ _rexkeep_precmd() {
   # When the server dies the pane hangs up, the running command is killed and
   # this hook still runs once. The terminal is gone by then: leave the state
   # as it was, so "running" survives for the next start.
-  { : >/dev/tty } 2>/dev/null || return 0
+  if ! { : >/dev/tty } 2>/dev/null; then
+    # Note when the terminal went away. How long the server lived after a
+    # command started is what tells a command that brings it down.
+    [[ -e $_rexkeep_dir/live/running ]] && _rexkeep_put ended "${EPOCHSECONDS-}"
+    return 0
+  fi
   zf_rm -f -- "$_rexkeep_dir/live/running" 2>/dev/null
   if [[ $PWD != ${_rexkeep_cwd-} ]]; then
     typeset -g _rexkeep_cwd=$PWD

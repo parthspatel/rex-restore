@@ -1,0 +1,143 @@
+package replay
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Guard decides whether a command may be started again without asking.
+//
+// Starting a command by itself is only safe when starting it does not bring
+// the server down again. Two things stop a loop:
+//
+//   - A command whose server stopped within MinUptime of the command starting
+//     is held: it is put at the prompt instead, and stays held until a run of
+//     it outlives MinUptime. A server death is not traced to one pane, so
+//     every command started shortly before it is held alike.
+//   - When the server has started MaxStarts times within Window, nothing is
+//     started by itself in any pane.
+type Guard struct {
+	MinUptime time.Duration
+	Window    time.Duration
+	MaxStarts int
+}
+
+// DefaultGuard holds the thresholds from the plan.
+var DefaultGuard = Guard{MinUptime: time.Minute, Window: 5 * time.Minute, MaxStarts: 3}
+
+type ledger struct {
+	Cmd  string `json:"cmd"`
+	Held bool   `json:"held"`
+}
+
+func ledgerPath(blockDir string) string { return filepath.Join(blockDir, "autorun.json") }
+
+// Allow reports whether the command in res may be run without asking, and if
+// not, a sentence saying why. starts is the number of server starts within
+// the window, from NoteStart.
+func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool, string) {
+	unlock, err := lockDir(blockDir)
+	if err != nil {
+		return false, "rexkeep could not lock its state; not started automatically"
+	}
+	defer unlock()
+
+	var led ledger
+	if data, err := os.ReadFile(ledgerPath(blockDir)); err == nil {
+		_ = json.Unmarshal(data, &led)
+	}
+	if led.Cmd != res.Running {
+		led = ledger{Cmd: res.Running}
+	}
+	why := ""
+	switch {
+	case !res.RunningAt.IsZero():
+		// The command did run. How long did the server live after it started?
+		end := res.EndedAt
+		if end.Before(res.RunningAt) {
+			end = srv.Started // no stamp: the next start is the latest it can have been
+		}
+		if life := end.Sub(res.RunningAt); life < g.MinUptime {
+			led.Held = true
+			why = fmt.Sprintf("Rex stopped %d s after this command started; not started automatically", int(life.Seconds()))
+		} else {
+			led.Held = false
+		}
+	case led.Held:
+		// Held earlier, and not run since: nothing new is known about it.
+		why = "Rex stopped soon after this command started last time; not started automatically"
+	}
+	if why == "" && starts >= g.MaxStarts {
+		why = fmt.Sprintf("Rex has started %d times in %s; nothing is started automatically", starts, g.Window)
+	}
+	data, err := json.Marshal(led)
+	if err == nil {
+		err = writeFile(ledgerPath(blockDir), data)
+	}
+	if err != nil && why == "" {
+		// Never run by itself what cannot be recorded.
+		why = "rexkeep could not record this start; not started automatically"
+	}
+	return why == "", why
+}
+
+// Forget drops what is remembered about the pane's command. Called when a
+// pane comes back with nothing in flight.
+func Forget(blockDir string) {
+	_ = os.Remove(ledgerPath(blockDir))
+	_ = os.Remove(filepath.Join(blockDir, "pending"))
+}
+
+// NoteStart records this server run in root and returns how many runs
+// started within window of it, itself included.
+func NoteStart(root string, srv Server, window time.Duration) int {
+	lock, err := os.OpenFile(filepath.Join(root, "starts.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return 1
+	}
+	defer lock.Close()
+	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX) != nil {
+		return 1
+	}
+	path := filepath.Join(root, "starts")
+	var keep []string
+	found := false
+	data, _ := os.ReadFile(path)
+	for _, line := range strings.Split(string(data), "\n") {
+		id, at, ok := strings.Cut(line, "\t")
+		if !ok {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339Nano, at)
+		if err != nil || t.Before(srv.Started.Add(-window)) || t.After(srv.Started) && id != srv.Instance {
+			continue
+		}
+		if id == srv.Instance {
+			found = true
+		}
+		keep = append(keep, line)
+	}
+	if !found {
+		keep = append(keep, srv.Instance+"\t"+srv.Started.UTC().Format(time.RFC3339Nano))
+		_ = writeFile(path, []byte(strings.Join(keep, "\n")+"\n"))
+	}
+	return len(keep)
+}
+
+// writeFile replaces path through a rename.
+func writeFile(path string, data []byte) error {
+	tmp := fmt.Sprintf("%s.tmp-%d", path, os.Getpid())
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
