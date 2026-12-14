@@ -266,7 +266,8 @@ override paths. `REXKEEP_LOG=debug` makes the daemon log each capture. `REXKEEP_
 `REXKEEP_MIN_UPTIME` (seconds, default 2 and 60) set the wait before a command runs by itself
 and how long the server must outlive a command's start for it to do so. `REXKEEP_MAX_STARTS`
 (default 3) is how many server starts within five minutes stop every command from running by
-itself.
+itself. `REXKEEP_TRANSPORT=cli` makes rexkeep run the `rex` command for every question instead of
+using the server's socket.
 
 State is kept in `~/Library/Application Support/rexkeep` on macOS and
 `$XDG_STATE_HOME/rexkeep` elsewhere, one directory per pane, readable only by you.
@@ -281,6 +282,18 @@ State is kept in `~/Library/Application Support/rexkeep` on macOS and
 - Rex keeps a pane's ID across a restart and starts its shell again. When that shell finds saved
   state for its own pane, it prints it before the first prompt. The output is written to the
   terminal, never typed, so the shell does not run it and it does not enter the history.
+- rexkeep talks to the server over its unix socket, the control connection that Rex's own
+  clients use, pinned to API revision 31. The daemon holds one connection per server run for
+  events and captures and starts no processes; `rexkeep snap` opens one for the time of a save.
+  A server that is not on a local unix socket, or that cannot speak revision 31, is reached by
+  running `rex` for each question, as is every server when `REXKEEP_TRANSPORT=cli` is set.
+  `rexkeep doctor` says which of the two is in use. A connection that gets no answer within
+  five seconds, or falls far behind on events, is closed and opened again, and the panes are
+  listed afresh.
+- Of a long scrollback only the end is read: Rex says how long the whole is, and rexkeep asks
+  for the last 600 kB of it.
+- Panes that are in no window (detached) are saved like any other when the socket is in use.
+  Over the `rex` command they are not seen until they are placed in a window again.
 - rexkeep never creates, moves or closes anything in Rex, never starts a server, and never
   touches Rex's own saved state.
 
@@ -291,6 +304,7 @@ State is kept in `~/Library/Application Support/rexkeep` on macOS and
 ```sh
 go test -race ./...                      # unit tests
 go test -tags e2e ./e2e -count=1         # crash tests on a throwaway Rex server
+REXKEEP_E2E_TRANSPORT=cli go test -tags e2e ./e2e -count=1   # the same, through the rex command
 nix flake check path:.                   # unit tests, and the crash tests compile
 nix run path:.#e2e                       # crash tests from the packaged binary
 ```
@@ -311,7 +325,8 @@ Rex is not installed.
 - **Programs are not kept alive.** Their state is gone; only the command line comes back. Use
   tmux or zellij inside a pane for a program that must survive.
 - **Colours are as they were.** Output keeps its original colours after a theme change.
-- **Many busy panes save more slowly.** Two captures run at a time, each about 0.1 s.
+- **Many busy panes save more slowly.** Two captures run at a time, each about 10 ms on the
+  socket and 0.1 s through the `rex` command.
 - **bash 3.2** gets the command in its history, not at the prompt. **fish and nushell** have no
   hook: their panes are saved every 15 seconds and nothing is replayed.
 - **A pane started with a command** (`rex new x -- bash`) comes back, after a restart, with

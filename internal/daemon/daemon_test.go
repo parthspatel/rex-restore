@@ -254,7 +254,7 @@ func TestCaptureOnceWaitsForReplay(t *testing.T) {
 	// State from before this server started, not replayed yet, and no hook.
 	write(t, filepath.Join(dir, "live", "scrollback.vt"), "old run\n", f.who.StartedAt.Add(-time.Hour))
 
-	j := job{id: blockA, active: true, program: "sleep", pid: 42, srv: d.srv, seen: d.seen}
+	j := job{id: blockA, active: true, program: "sleep", pid: 42, srv: d.srv, seen: d.seen, rex: d.cli}
 	_, reason, err := d.captureOnce(context.Background(), j)
 	if err != nil || reason == "" {
 		t.Fatalf("capture ran before the pane replayed: reason=%q err=%v", reason, err)
@@ -307,7 +307,7 @@ func TestCaptureOnceWhoSavesThePane(t *testing.T) {
 				write(t, filepath.Join(f.dir(blockA), "hook"), strconv.Itoa(me)+"\n", f.clk.t)
 			}
 			j := c.job
-			j.id, j.srv, j.seen = blockA, f.d.srv, f.d.seen
+			j.id, j.srv, j.seen, j.rex = blockA, f.d.srv, f.d.seen, f.d.cli
 			outcome, reason, err := f.d.captureOnce(context.Background(), j)
 			if err != nil {
 				t.Fatal(err)

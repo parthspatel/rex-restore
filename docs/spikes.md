@@ -171,3 +171,52 @@ panes that matter; the first two steps need a throwaway server started with
    hook's environment to see an error.
 3. **Live server, reading only.** In a pane where an agent was started after `PATH` was
    fixed: `rexkeep doctor` lists the pane's resume records and Rex's verdict.
+
+## v0.2: socket transport (2026-12-14)
+
+Checked against a throwaway Rex 1.0.1 server (API revision 31) with rexkeep's own client:
+
+- **The protocol is as documented** (`GET /llms.txt` on the socket). Connecting, the WebSocket
+  upgrade and hello/welcome take 0.6–2.3 ms; a request takes 0.3–0.9 ms; `format` of a 2.7 MB
+  pane with `max_bytes` takes 40–64 ms, which is the server's own work.
+- **A connection attached to nothing is refused block calls** (`conflict: stream is not attached
+  to session …`). `session.attach_all` makes every session usable without making the connection
+  a viewer of any; with `event_scope: "all"` it also delivers block events.
+- **An event's `payload` is, byte for byte, the line `rex events --all --json` prints**, and
+  `server.status` and `session.list` have the fields rexkeep reads from `whoami --json` and
+  `ls --json`. The socket client therefore sits behind the same three methods as the CLI one.
+- **Detached blocks** (in no window) are missing from `session.view` and from
+  `rex session inspect`, and present in `session.list_blocks` with `placement: "detached"`.
+  `target.resolve` finds their session and block calls work. Detaching sends no `block_closed`.
+  The socket transport lists blocks with `session.list_blocks`; the CLI transport does not see
+  a detached pane.
+- **Errors seen:** `not_found` for a block that does not exist and for a stored result that is
+  gone, `session_not_found` for a wrong session. A `blob_read` at or past the end returns empty
+  data with `eof: true`.
+- **`blob_read` at an arbitrary offset** starts mid-line and can start inside an escape
+  sequence (`[0m…`). The tail read drops everything up to the first line break.
+- **`max_bytes` counts the JSON-encoded size**, where an ESC is six bytes, so a tail read can
+  stop short of the end; the read goes on until `eof`.
+
+Measured with 20 panes, 15 idle with 3,000 lines each and 5 running a loop that prints five
+lines a second, over 30 s, daemon at its default settings:
+
+| | socket | `rex` command |
+| --- | --- | --- |
+| Captures of each busy pane | 28–29 | 26–27 |
+| Capture time, median / 90th / max | 9.5 / 24 / 55 ms | 103 / 126 / 153 ms |
+| Daemon CPU (without its children) | 0.9 s | 1.2 s |
+| Server CPU | 2.0 s | 4.4 s |
+| Child processes of the daemon at once | 0 | up to 3 |
+
+A save from the prompt (`rexkeep snap`) of the 2.7 MB pane took 0.11 s on the socket and 0.21 s
+through the command, and wrote the same bytes. Concurrency stays at two captures at a time:
+with five busy panes each is still saved once a second.
+
+The end-to-end suite passes on both transports (`REXKEEP_E2E_TRANSPORT=cli` for the command),
+including the loss-window case, and on the socket checks that the daemon has no child process.
+
+Not checked: a server that speaks a newer revision than 31 (the hello asks for 31 exactly; such
+a server translates, and replay stays off as before), a server reached over TCP or Tailscale
+(the `rex` command is used), and Linux, where Rex's default socket path is not known to rexkeep
+and the socket is used only when `REX_SERVER` or `REXKEEP_SERVER` names it.

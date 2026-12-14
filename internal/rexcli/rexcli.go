@@ -11,9 +11,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -69,6 +71,33 @@ func resolveBin() (string, error) {
 		}
 	}
 	return "", errors.New("rex binary not found; set REXKEEP_REX")
+}
+
+// Socket returns the path of the unix socket the server listens on, for
+// talking to it without the rex command, or "" when there is none to use:
+// the server is not on a local socket, or REXKEEP_TRANSPORT=cli asks for the
+// command. named is false when the path is Rex's default and not one the
+// environment gave: then a missing socket may only mean that this Rex keeps
+// it somewhere else.
+func (c *Client) Socket() (path string, named bool) {
+	if strings.EqualFold(os.Getenv("REXKEEP_TRANSPORT"), "cli") {
+		return "", false
+	}
+	if c.Server == "" {
+		if runtime.GOOS != "darwin" {
+			return "", false
+		}
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", false
+		}
+		return filepath.Join(home, "Library/Application Support/rex/server.sock"), false
+	}
+	u, err := url.Parse(c.Server)
+	if err != nil || u.Scheme != "unix" || u.Host != "" || !filepath.IsAbs(u.Path) {
+		return "", false
+	}
+	return u.Path, true
 }
 
 // BlockCall calls a method of a block and decodes the JSON reply into out.

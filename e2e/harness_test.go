@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -89,6 +90,9 @@ func newHarness(t *testing.T) *harness {
 		"REXKEEP_REX="+rexBin,
 		"REXKEEP_POLICY="+filepath.Join(dir, "policy"),
 		"E2E_DIR="+dir,
+		// "cli" makes rexkeep run rex for every question, as it does when
+		// the server has no local socket; otherwise it uses the socket.
+		"REXKEEP_TRANSPORT="+os.Getenv("REXKEEP_E2E_TRANSPORT"),
 	)
 
 	h.keepBin = os.Getenv("REXKEEP_E2E_BIN")
@@ -110,6 +114,7 @@ func newHarness(t *testing.T) *harness {
 	// file even with a ZDOTDIR of our own.
 	common := "unset HISTFILE; SAVEHIST=0\n" +
 		fmt.Sprintf("export REX_SERVER=%q REXKEEP_SERVER=%q E2E_DIR=%q\n", h.addr(), h.addr(), dir) +
+		fmt.Sprintf("export REXKEEP_TRANSPORT=%q\n", os.Getenv("REXKEEP_E2E_TRANSPORT")) +
 		fmt.Sprintf("path=(%q $path)\n", filepath.Join(dir, "bin"))
 	h.write("zdot/.zshrc", common+
 		fmt.Sprintf("export REXKEEP_STATE_DIR=%q REXKEEP_BIN=%q REXKEEP_REX=%q REXKEEP_POLICY=%q\n",
@@ -281,7 +286,33 @@ func (h *harness) startDaemon() {
 	}
 }
 
+// checkTransport fails the test if the daemon did not reach the server the
+// way this run asks for. On the socket it must not have started rex at all.
+func (h *harness) checkTransport() {
+	if h.daemon == nil || h.t.Failed() || h.t.Skipped() {
+		return
+	}
+	log, _ := os.ReadFile(filepath.Join(h.dir, "daemon.log"))
+	if !strings.Contains(string(log), "following server") {
+		return // it never met a server
+	}
+	want := "by=socket"
+	if strings.EqualFold(os.Getenv("REXKEEP_E2E_TRANSPORT"), "cli") {
+		want = "by=cli"
+	}
+	if !strings.Contains(string(log), want) || strings.Contains(string(log), "socket cannot be used") {
+		h.t.Errorf("the daemon did not talk to the server %s", want)
+	}
+	if want == "by=socket" {
+		// pgrep exits 1 when it finds nothing.
+		if out, err := exec.Command("pgrep", "-P", strconv.Itoa(h.daemon.Process.Pid)).Output(); err == nil {
+			h.t.Errorf("the daemon has child processes on the socket transport: %s", out)
+		}
+	}
+}
+
 func (h *harness) cleanup() {
+	h.checkTransport()
 	if h.daemon != nil {
 		_ = h.daemon.Process.Signal(os.Interrupt)
 		_ = h.daemon.Wait()
@@ -382,6 +413,7 @@ func (h *harness) useBash(bash string) {
 	h.write("rexkeep.bash", string(hook))
 	h.write("bashrc", "unset HISTFILE\n"+
 		fmt.Sprintf("export REX_SERVER=%q REXKEEP_SERVER=%q E2E_DIR=%q\n", h.addr(), h.addr(), h.dir)+
+		fmt.Sprintf("export REXKEEP_TRANSPORT=%q\n", os.Getenv("REXKEEP_E2E_TRANSPORT"))+
 		fmt.Sprintf("PATH=%q:$PATH\n", filepath.Join(h.dir, "bin"))+
 		fmt.Sprintf("export REXKEEP_STATE_DIR=%q REXKEEP_BIN=%q REXKEEP_REX=%q REXKEEP_POLICY=%q\n",
 			filepath.Join(h.dir, "rk"), h.keepBin, h.rexBin, filepath.Join(h.dir, "policy"))+

@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"rexkeep/internal/rexcli"
 	"rexkeep/internal/save"
 	"rexkeep/internal/state"
+	"rexkeep/internal/transport"
 )
 
 // Config holds the daemon's timings.
@@ -63,16 +65,12 @@ type block struct {
 	inflight bool
 }
 
-// Rex is what the daemon needs from the server. *rexcli.Client provides it.
-type Rex interface {
-	JSON(ctx context.Context, out any, args ...string) error
-	BlockCall(ctx context.Context, block, method string, args, out any) error
-	Events(ctx context.Context) (<-chan []byte, error)
-}
+// Rex is what the daemon needs from the server.
+type Rex = transport.Rex
 
 type daemon struct {
 	cfg  Config
-	cli  Rex
+	cli  Rex // the server run being followed; set by use
 	root string
 	log  *slog.Logger
 	now  func() time.Time
@@ -118,9 +116,18 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 
 	waiting := false
 	pause := cfg.Retry
+	said := "" // the last transport, or reason for not using the socket, that was logged
 	for ctx.Err() == nil {
+		// One connection per server run, for its events and its captures.
+		// Without a socket to use, every question starts a rex process.
+		rex, kind, done, why, err := transport.Open(ctx, cli, true)
 		var who whoami
-		if err := cli.JSON(ctx, &who, "whoami", "--json"); err != nil || who.InstanceID == "" {
+		if err == nil {
+			if err = rex.JSON(ctx, &who, "whoami", "--json"); err != nil || who.InstanceID == "" {
+				done()
+			}
+		}
+		if err != nil || who.InstanceID == "" {
 			if !waiting {
 				log.Info("no server; waiting")
 				waiting = true
@@ -129,8 +136,18 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 			continue
 		}
 		waiting = false
+		if note := kind + ": " + fmt.Sprint(why); note != said {
+			said = note
+			if why != nil {
+				log.Warn("the server's socket cannot be used; running rex for every question", "err", why)
+			} else {
+				log.Info("talking to the server", "by", kind)
+			}
+		}
 		began := d.now()
+		d.use(rex)
 		d.follow(ctx, who)
+		done()
 		// A stream that ends at once while the server still answers would
 		// otherwise make this loop spin, starting processes each time round.
 		if d.now().Sub(began) < 5*time.Second {
@@ -160,6 +177,14 @@ func singleton(root string) (func(), error) {
 		return nil, errors.New("another rexkeep daemon is already running")
 	}
 	return func() { f.Close() }, nil
+}
+
+// use sets how the server is reached from here on. Captures already under
+// way keep the connection they were started with.
+func (d *daemon) use(rex Rex) {
+	d.mu.Lock()
+	d.cli = rex
+	d.mu.Unlock()
 }
 
 // begin resets the daemon's view for a new server run.
@@ -523,6 +548,7 @@ type job struct {
 	pid     int
 	srv     replay.Server
 	seen    time.Time
+	rex     Rex // the connection of the server run the capture is for
 }
 
 // schedule picks the captures that are due, oldest first, within the
@@ -556,7 +582,7 @@ func (d *daemon) schedule() []job {
 		b := d.blocks[pick]
 		b.inflight = true
 		d.running++
-		jobs = append(jobs, job{pick, d.active(b, now), b.program, b.pid, d.srv, d.seen})
+		jobs = append(jobs, job{pick, d.active(b, now), b.program, b.pid, d.srv, d.seen, d.cli})
 	}
 	return jobs
 }
@@ -630,7 +656,7 @@ func (d *daemon) captureOnce(ctx context.Context, j job) (save.Outcome, string, 
 	if active {
 		source = "daemon-busy"
 	}
-	outcome, err := save.Block(ctx, d.cli, d.root, id, source, true)
+	outcome, err := save.Block(ctx, j.rex, d.root, id, source, true)
 	if outcome == save.Skipped {
 		return outcome, "full-screen program", err
 	}

@@ -634,3 +634,50 @@ func TestBash(t *testing.T) {
 		})
 	}
 }
+
+// A pane that is in no window (detached) keeps running, and keeps being
+// saved. Only the socket transport sees such a pane: the listing the rex
+// command prints leaves it out.
+func TestDetachedPaneIsSaved(t *testing.T) {
+	if strings.EqualFold(os.Getenv("REXKEEP_E2E_TRANSPORT"), "cli") {
+		t.Skip("SKIP: detached panes are not listed through the rex command")
+	}
+	h := newHarness(t)
+	h.start()
+	p := h.newPane("away", "zdot-plain")
+	p.run("i=0; while :; do echo TICK-$((i+=1))-; sleep 0.2; done")
+	p.waitScreen("TICK-3-")
+
+	var res struct {
+		Results []struct {
+			Target struct {
+				SessionID string `json:"session_id"`
+			} `json:"target"`
+		} `json:"results"`
+	}
+	out := h.mustRex("api", "call", "target.resolve", `{"kinds":["session"],"queries":["`+p.block+`"]}`)
+	if err := json.Unmarshal([]byte(out), &res); err != nil || len(res.Results) != 1 || res.Results[0].Target.SessionID == "" {
+		t.Fatalf("target.resolve: %s", out)
+	}
+	h.mustRex("api", "call", "session.detach_block", `{"session_id":"`+res.Results[0].Target.SessionID+`","block_id":"`+p.block+`"}`)
+	if view := h.mustRex("session", "inspect", res.Results[0].Target.SessionID, "--json"); strings.Contains(view, p.block) {
+		t.Fatalf("the pane is still in a window: %s", view)
+	}
+
+	// The daemon starts only now, so that it meets the pane detached: it
+	// must find it in its first listing, with no event to point at it.
+	h.startDaemon()
+	tick := regexp.MustCompile(`TICK-(\d+)-`)
+	last := func() int {
+		data, _ := os.ReadFile(filepath.Join(p.dir(), "live", "scrollback.vt"))
+		all := tick.FindAllSubmatch(data, -1)
+		if len(all) == 0 {
+			return 0
+		}
+		n, _ := strconv.Atoi(string(all[len(all)-1][1]))
+		return n
+	}
+	h.waitFor("the detached pane to be saved", 20*time.Second, func() bool { return last() > 0 })
+	first := last()
+	h.waitFor("the detached pane to be saved again", 20*time.Second, func() bool { return last() >= first+10 })
+}

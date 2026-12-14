@@ -28,6 +28,7 @@ import (
 	"rexkeep/internal/rexcli"
 	"rexkeep/internal/save"
 	"rexkeep/internal/state"
+	"rexkeep/internal/transport"
 	"rexkeep/shell"
 )
 
@@ -152,13 +153,26 @@ func snap(args []string) error {
 			}
 		}
 	}
-	cli, err := rexcli.New()
+	rex, done, err := reach(context.Background())
 	if err != nil {
 		return err
 	}
+	defer done()
 	// Called from a prompt, so the pane is not showing a full-screen program.
-	_, err = save.Block(context.Background(), cli, root, block, "prompt", false)
+	_, err = save.Block(context.Background(), rex, root, block, "prompt", false)
 	return err
+}
+
+// reach returns a way to ask the server, and a function to call afterwards.
+// It is the server's socket where there is one: a question then costs well
+// under a millisecond, against the 40 to 100 ms of starting rex for it.
+func reach(ctx context.Context) (transport.Rex, func(), error) {
+	cli, err := rexcli.New()
+	if err != nil {
+		return nil, nil, err
+	}
+	rex, _, done, _, err := transport.Open(ctx, cli, false)
+	return rex, done, err
 }
 
 // direnvNames prints the variables direnv has set in the calling shell and
@@ -374,16 +388,18 @@ func runReplay(args []string) error {
 	if _, err := os.Stat(dir); err != nil {
 		return nil // nothing saved for this pane
 	}
-	cli, err := rexcli.New()
-	if err != nil {
-		return err
-	}
 	var who struct {
 		InstanceID  string    `json:"instance_id"`
 		StartedAt   time.Time `json:"started_at"`
 		APIRevision int       `json:"api_revision"`
 	}
-	if err := cli.JSON(context.Background(), &who, "whoami", "--json"); err != nil {
+	rex, done, err := reach(context.Background())
+	if err != nil {
+		return err
+	}
+	err = rex.JSON(context.Background(), &who, "whoami", "--json")
+	done()
+	if err != nil {
 		return err
 	}
 	if who.InstanceID == "" || who.StartedAt.IsZero() {
@@ -664,6 +680,23 @@ func doctor() error {
 		return nil
 	}
 	ok(true, "server", fmt.Sprintf("Rex %s, API revision %d", who.RexVersion, who.APIRevision))
+	if rex, kind, done, why, err := transport.Open(ctx, cli, false); err != nil {
+		ok(false, "transport", err.Error())
+	} else {
+		done()
+		_ = rex
+		switch {
+		case why != nil:
+			ok(false, "transport", "the server's socket cannot be used ("+why.Error()+"); every question starts a rex process")
+		case kind == transport.Socket:
+			path, _ := cli.Socket()
+			ok(true, "transport", "socket "+path)
+		case strings.EqualFold(os.Getenv("REXKEEP_TRANSPORT"), "cli"):
+			fmt.Printf("info  %-28s %s\n", "transport", "the rex command, as REXKEEP_TRANSPORT asks")
+		default:
+			fmt.Printf("info  %-28s %s\n", "transport", "the rex command: the server is not on a local unix socket rexkeep knows")
+		}
+	}
 	ok(who.APIRevision <= daemon.TestedAPI, "API revision tested", fmt.Sprintf("rexkeep was tested up to revision %d; above it, replay turns itself off", daemon.TestedAPI))
 
 	ok(daemonRunning(root), "daemon running", "covers panes with a running command; start it with \"rexkeep install\" or \"rexkeep daemon\"")
