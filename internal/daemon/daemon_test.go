@@ -426,3 +426,70 @@ func TestBeginResetsForANewRun(t *testing.T) {
 		t.Errorf("srv = %+v", d.srv)
 	}
 }
+
+// A failed question to the server must not make the daemon forget a closed
+// block: it asks again, and then deletes or tracks it.
+func TestHousekeepAsksAgainAfterAFailedList(t *testing.T) {
+	f := newFixture(t)
+	d, clk := f.d, f.clk
+	f.rex.On("process", map[string]any{"foreground": map[string]any{"pid": 5, "name": "zsh", "argv0": "-zsh"}})
+	for _, id := range []string{blockA, blockB} {
+		write(t, filepath.Join(f.dir(id), "live", "cwd"), "/tmp\n", time.Time{})
+		d.handle(rextest.BlockCreated(sess, id))
+		d.handle(rextest.BlockClosed(sess, id))
+	}
+	d.collected = true
+	clk.advance(2 * d.cfg.CloseGrace)
+	d.housekeep(context.Background()) // no reply for "ls --json" yet
+	if len(d.closed) != 2 {
+		t.Fatalf("after a failed list, %d closed blocks are remembered, want 2", len(d.closed))
+	}
+	f.sessions(blockB)
+	d.housekeep(context.Background())
+	if _, err := os.Stat(f.dir(blockA)); !os.IsNotExist(err) {
+		t.Error("the closed block's state was never deleted")
+	}
+	if d.blocks[blockB] == nil || len(d.closed) != 0 {
+		t.Errorf("the moved block is not tracked again: blocks=%v closed=%v", d.blocks[blockB] != nil, d.closed)
+	}
+}
+
+// A program starting in a block that closed means it moved. The daemon asks
+// the server at once instead of leaving the pane unsaved for the grace period.
+func TestProgramInAClosedBlockIsLookedAtAtOnce(t *testing.T) {
+	f := newFixture(t)
+	d := f.d
+	f.rex.On("process", map[string]any{"foreground": map[string]any{"pid": 77, "name": "make", "argv0": "make"}})
+	write(t, filepath.Join(f.dir(blockB), "live", "cwd"), "/tmp\n", time.Time{})
+	d.handle(rextest.BlockCreated(sess, blockB))
+	d.handle(rextest.BlockClosed(sess, blockB))
+	d.collected = true
+	f.sessions(blockB)
+
+	d.housekeep(context.Background())
+	if d.blocks[blockB] != nil {
+		t.Fatal("a closed block with no sign of life was asked about before the grace period")
+	}
+	d.handle(rextest.ProcessChanged(sess, blockB, terminalCreator, "make", "make", 77))
+	d.housekeep(context.Background())
+	if b := d.blocks[blockB]; b == nil || !b.busy {
+		t.Fatalf("the moved pane is not tracked: %+v", b)
+	}
+	if _, err := os.Stat(f.dir(blockB)); err != nil {
+		t.Error("its state was deleted")
+	}
+
+	// A truly closed block whose last event names a program is not deleted
+	// early either: the list says it is gone, the grace period still runs.
+	write(t, filepath.Join(f.dir(blockA), "live", "cwd"), "/tmp\n", time.Time{})
+	d.handle(rextest.BlockCreated(sess, blockA))
+	d.handle(rextest.BlockClosed(sess, blockA))
+	d.handle(rextest.ProcessChanged(sess, blockA, terminalCreator, "make", "make", 78))
+	d.housekeep(context.Background())
+	if _, err := os.Stat(f.dir(blockA)); err != nil {
+		t.Error("state deleted before the grace period")
+	}
+	if _, ok := d.closed[blockA]; !ok {
+		t.Error("the closed block is no longer due for deletion")
+	}
+}

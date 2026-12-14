@@ -68,12 +68,19 @@ When the server stops under a running command, rexkeep looks the command up in a
 
 A command that runs by itself is first shown at the prompt with "resuming in 2 s - any key
 cancels". A key stops it and leaves the command in the line; Enter runs it at once.
-`REXKEEP_AUTO_DELAY` sets the seconds (0 for no wait). Two things stop a loop in which a command
-brings the server down each time it starts:
+`REXKEEP_AUTO_DELAY` sets the seconds (0 for no wait). A command you stopped this way is
+offered, not run, at the next restart too, until you have run something in that pane.
 
-- If the server stopped within a minute of a command starting, that command is only put at the
-  prompt, with the reason under it, until a run of it lasts longer. A server stop is not traced
-  to one pane, so every command started shortly before it is treated alike.
+A command is run by itself only when something shows that the server went on for at least a
+minute after the command started: the moment its pane lost the terminal, or a capture of the
+pane by the daemon. This stops a loop in which a command brings the server down each time it
+starts:
+
+- If the server stopped within that minute, the command is only put at the prompt, with the
+  reason under it, until a run of it lasts longer. A server stop is not traced to one pane, so
+  every command started shortly before it is treated alike.
+- If nothing shows how long the command ran (power loss, a killed shell, no daemon), it is
+  treated the same way. This costs one Enter.
 - If the server has started three times in five minutes, nothing is run by itself.
 
 A command that was put at the prompt and not yet run is offered again after the next restart.
@@ -112,6 +119,37 @@ with a note and not run. Shell functions are not looked into: for a function `kl
 
 `rexkeep policy -- <command>` prints what a command would get;
 `rexkeep policy --expanded '<expanded>' -- <command>` does so for an aliased line.
+
+## Environment variables
+
+A pane often differs from its neighbours only by a variable: `AWS_PROFILE=prod`, a
+`KUBECONFIG` of its own. rexkeep gives a restored pane these back, before it puts a command at
+the prompt or runs it:
+
+`KUBECONFIG`, `HELM_KUBECONTEXT`, `HELM_NAMESPACE`, `AWS_PROFILE`, `AWS_DEFAULT_PROFILE`,
+`AWS_REGION`, `AWS_DEFAULT_REGION`, `CLOUDSDK_ACTIVE_CONFIG_NAME`, `CLOUDSDK_CONFIG`,
+`CLOUDSDK_CORE_ACCOUNT`, `CLOUDSDK_CORE_PROJECT`, `CLOUDSDK_COMPUTE_REGION`,
+`CLOUDSDK_COMPUTE_ZONE`, `DOCKER_CONTEXT`.
+
+- **More names** go in `~/.config/rexkeep/env`, one per line (Home Manager: `env`). Exact
+  names only. `PATH`, `HOME` and other names the shell depends on are refused, and so are
+  names that look like credentials (`*TOKEN*`, `*SECRET*`, `*_KEY`, …): saved state is a plain
+  file.
+- **Only what the pane changed is saved.** The values at the shell's first prompt are the
+  baseline; a variable is saved while it differs from that. A value from `.zshrc` is not
+  frozen into restored panes.
+- **direnv keeps its own.** A value direnv has set for a directory is not saved, and is not
+  replaced on restore.
+- **A value is set, never run.** `$(…)` and backticks in a value stay text.
+- **If a variable cannot come back** (a `KUBECONFIG` whose files are gone, a name the shell
+  has made read-only), the pane's command is put at the prompt with the reason and is not run
+  by itself: it could reach another cluster than before.
+- **Python environments** are off by default. With `REXKEEP_ACTIVATE_VENV=1` (Home Manager:
+  `activateVenv`), a pane that had a virtual environment active gets it activated again by
+  sourcing its `bin/activate`. Without it, such a pane's command is not run by itself.
+
+Not covered: the current context of `kubectl config use-context` lives in the kubeconfig
+file, which all panes share unless a pane has its own `KUBECONFIG`.
 
 ## Agents
 

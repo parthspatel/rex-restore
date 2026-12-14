@@ -20,7 +20,7 @@ func ranFor(cmd string, start time.Time, life time.Duration) Result {
 
 func TestGuardAllowsACommandThatLived(t *testing.T) {
 	dir := t.TempDir()
-	ok, why := DefaultGuard.Allow(dir, ranFor("k9s", run1.Started, 2*time.Hour), run2, 1)
+	ok, why := DefaultGuard.Allow(dir, ranFor("k9s", run1.Started, 30*time.Minute), run2, 1)
 	if !ok {
 		t.Fatalf("held: %s", why)
 	}
@@ -59,23 +59,65 @@ func TestGuardHoldIsStickyUntilARunSurvives(t *testing.T) {
 	}
 }
 
-func TestGuardWithoutAStampUsesTheNextStart(t *testing.T) {
+func TestGuardNeedsASignOfLife(t *testing.T) {
 	g := DefaultGuard
-	// Started 20 s before the next server start: it cannot have lived longer.
-	quick := ranFor("k9s", run2.Started.Add(-20*time.Second), 0)
-	if ok, _ := g.Allow(t.TempDir(), quick, run2, 1); ok {
-		t.Error("a command started 20 s before the restart was not held")
-	}
-	// Started an hour before: nothing says it died quickly.
-	slow := ranFor("k9s", run2.Started.Add(-time.Hour), 0)
-	if ok, why := g.Allow(t.TempDir(), slow, run2, 1); !ok {
-		t.Errorf("held without evidence: %s", why)
+	// No stamp and no capture: a power loss or a killed shell. Whether the
+	// command ran for a second or a day, nothing shows it.
+	for _, ago := range []time.Duration{20 * time.Second, 125 * time.Second, time.Hour} {
+		res := ranFor("k9s", run2.Started.Add(-ago), 0)
+		if ok, why := g.Allow(t.TempDir(), res, run2, 1); ok || !strings.Contains(why, "nothing shows") {
+			t.Errorf("started %v before the restart, no sign of life: ok=%v why=%q", ago, ok, why)
+		}
 	}
 	// A stamp older than the command belongs to an earlier command.
 	stale := ranFor("k9s", run2.Started.Add(-time.Hour), 0)
 	stale.EndedAt = stale.RunningAt.Add(-time.Minute)
-	if ok, why := g.Allow(t.TempDir(), stale, run2, 1); !ok {
-		t.Errorf("a stale stamp held the command: %s", why)
+	if ok, _ := g.Allow(t.TempDir(), stale, run2, 1); ok {
+		t.Error("a stamp older than the command counted as a sign of life")
+	}
+	// A capture of the pane long after the command started is one.
+	seen := ranFor("k9s", run2.Started.Add(-time.Hour), 0)
+	seen.SeenAt = seen.RunningAt.Add(10 * time.Minute)
+	if ok, why := g.Allow(t.TempDir(), seen, run2, 1); !ok {
+		t.Errorf("held although the pane was captured 10 min in: %s", why)
+	}
+	// A capture soon after the start is not enough.
+	early := ranFor("k9s", run2.Started.Add(-time.Hour), 0)
+	early.SeenAt = early.RunningAt.Add(5 * time.Second)
+	if ok, _ := g.Allow(t.TempDir(), early, run2, 1); ok {
+		t.Error("a capture 5 s in counted as a long life")
+	}
+	// A stamp written after this server started says nothing about how long
+	// the old one lived: the old shell wrote it late.
+	late := ranFor("k9s", run2.Started.Add(-10*time.Second), 0)
+	late.EndedAt = run2.Started.Add(time.Hour)
+	if ok, _ := g.Allow(t.TempDir(), late, run2, 1); ok {
+		t.Error("a stamp from after the restart made a 10 s life look long")
+	}
+}
+
+// A command the user stopped during the wait is offered again at the next
+// restart, and not started.
+func TestGuardRemembersADeclinedCommand(t *testing.T) {
+	dir := t.TempDir()
+	g := DefaultGuard
+	if ok, why := g.Allow(dir, ranFor("k9s", run1.Started, time.Hour), run2, 1); !ok {
+		t.Fatalf("first restart: %s", why)
+	}
+	// The hook notes the key press; nothing is run before the next restart.
+	if err := os.WriteFile(filepath.Join(dir, "declined"), []byte("k9s\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, why := g.Allow(dir, Result{Running: "k9s"}, run3, 1); ok || !strings.Contains(why, "you stopped") {
+		t.Fatalf("second restart: ok=%v why=%q", ok, why)
+	}
+	// Another command in the pane is not affected.
+	if ok, why := g.Allow(dir, ranFor("stern api", run2.Started, time.Hour), run3, 1); !ok {
+		t.Errorf("another command inherited the refusal: %s", why)
+	}
+	Forget(dir)
+	if _, err := os.Stat(filepath.Join(dir, "declined")); !os.IsNotExist(err) {
+		t.Error("Forget left the refusal")
 	}
 }
 
@@ -96,9 +138,43 @@ func TestGuardBreakerStopsEverything(t *testing.T) {
 }
 
 func TestGuardNeverRunsWhatItCannotRecord(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "gone")
-	if ok, _ := DefaultGuard.Allow(dir, ranFor("k9s", run1.Started, time.Hour), run2, 1); ok {
-		t.Fatal("allowed without being able to record it")
+	good := ranFor("k9s", run1.Started, time.Hour)
+	// The pane's directory is not there: no lock.
+	if ok, why := DefaultGuard.Allow(filepath.Join(t.TempDir(), "gone"), good, run2, 1); ok || !strings.Contains(why, "lock") {
+		t.Errorf("no directory: ok=%v why=%q", ok, why)
+	}
+	// The lock works, the ledger cannot be written.
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "autorun.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if ok, why := DefaultGuard.Allow(dir, good, run2, 1); ok || !strings.Contains(why, "record") {
+		t.Errorf("unwritable ledger: ok=%v why=%q", ok, why)
+	}
+}
+
+func TestNoteStartFailsClosed(t *testing.T) {
+	// Runs dated after this one (the clock was set back) still count.
+	root := t.TempDir()
+	a := Server{Instance: "a", Started: t0}
+	b := Server{Instance: "b", Started: t0.Add(time.Minute)}
+	c := Server{Instance: "c", Started: t0.Add(-30 * time.Second)}
+	NoteStart(root, a, 5*time.Minute)
+	NoteStart(root, b, 5*time.Minute)
+	if n := NoteStart(root, c, 5*time.Minute); n != 3 {
+		t.Errorf("after the clock went back: %d starts, want 3", n)
+	}
+	// A count that cannot be kept stops everything.
+	bad := t.TempDir()
+	if err := os.Mkdir(filepath.Join(bad, "starts"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	n := NoteStart(bad, a, 5*time.Minute)
+	if ok, why := DefaultGuard.Allow(t.TempDir(), ranFor("k9s", run1.Started, time.Hour), run2, n); ok || !strings.Contains(why, "could not count") {
+		t.Errorf("unreadable count: n=%d ok=%v why=%q", n, ok, why)
+	}
+	if n := NoteStart(filepath.Join(bad, "missing"), a, 5*time.Minute); n < DefaultGuard.MaxStarts {
+		t.Errorf("no state directory: %d", n)
 	}
 }
 
@@ -204,5 +280,46 @@ func TestExpandedFormIsCarried(t *testing.T) {
 	put(t, old, "live", "running", "k9s\n", first)
 	if res, _ := run(t, old, second); res.Running != "k9s" || res.Expanded != "" {
 		t.Errorf("one-line file: %q, %q", res.Running, res.Expanded)
+	}
+}
+
+// The old shell notes the end of its command as it loses the terminal. If
+// that lands after the next server has started, the saved state still
+// belongs to the old run and is replayed.
+func TestALateEndStampDoesNotHideTheSavedState(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "live", "scrollback.vt", "out\r\n", run1)
+	put(t, dir, "live", "running", "npm run dev\n", run1)
+	put(t, dir, "live", "ended", "0\n", run2)
+	put(t, dir, "live", ".ended.123", "0\n", run2)
+	res, out := run(t, dir, run2)
+	if !res.Replayed || res.Running != "npm run dev" || !strings.Contains(out, "out") {
+		t.Fatalf("result %+v, printed %q", res, out)
+	}
+	// The stamp says nothing about the old server's life, so nothing runs.
+	if ok, _ := DefaultGuard.Allow(dir, res, run2, 1); ok {
+		t.Error("a late stamp let the command start by itself")
+	}
+}
+
+// A hold set for another reason (a variable the pane lost) lasts like any
+// other: through restarts in which the command did not run.
+func TestHoldLastsUntilTheCommandRunsLong(t *testing.T) {
+	dir := t.TempDir()
+	if err := Hold(dir, "k9s"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, why := DefaultGuard.Allow(dir, Result{Running: "k9s"}, run2, 1); ok || why == "" {
+		t.Fatalf("a held command was allowed: %q", why)
+	}
+	if ok, _ := DefaultGuard.Allow(dir, Result{Running: "k9s"}, run3, 1); ok {
+		t.Fatal("the hold did not last a second restart")
+	}
+	// The user ran it, and it lived.
+	if ok, why := DefaultGuard.Allow(dir, ranFor("k9s", run2.Started, 30*time.Minute), run3, 1); !ok {
+		t.Errorf("still held after a long run: %s", why)
+	}
+	if err := Hold(filepath.Join(dir, "gone"), "k9s"); err == nil {
+		t.Error("Hold reported success without a directory")
 	}
 }

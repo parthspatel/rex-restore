@@ -46,6 +46,7 @@ type Result struct {
 	Expanded  string
 	RunningAt time.Time // when that command started; zero if it never ran
 	EndedAt   time.Time // when the pane lost its terminal; zero if unknown
+	SeenAt    time.Time // when the pane was last captured; zero if never
 }
 
 // Stale reports whether live/ holds state and all of it predates since: it
@@ -56,6 +57,13 @@ func Stale(blockDir string, since time.Time) bool {
 		return false
 	}
 	for _, e := range entries {
+		// "ended" is written by the old run's shell as it loses its
+		// terminal. A program that is slow to exit delays it, possibly until
+		// after the next server has started; it still belongs to the old
+		// run. The same goes for a half-written file of that shell.
+		if e.Name() == "ended" || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
 		if info, err := e.Info(); err == nil && !info.ModTime().Before(since) {
 			return false
 		}
@@ -93,6 +101,14 @@ func Settle(blockDir string, since time.Time) (bool, error) {
 	if Stale(blockDir, since) {
 		switch {
 		case nonEmpty(filepath.Join(live, "scrollback.vt")) || !exists(restored):
+			// A run that ended before its shell took the baseline of its
+			// environment knows nothing about it: what the generation before
+			// had saved still holds.
+			if !exists(filepath.Join(live, "env_base")) {
+				for _, name := range []string{"env", "env_base"} {
+					_ = os.Rename(filepath.Join(restored, name), filepath.Join(live, name))
+				}
+			}
 			if err := os.RemoveAll(restored); err != nil {
 				return false, err
 			}
@@ -104,7 +120,14 @@ func Settle(blockDir string, since time.Time) (bool, error) {
 			// in flight, whatever the older generation says.
 			_ = os.Remove(filepath.Join(restored, "running"))
 			_ = os.Remove(filepath.Join(restored, "ended"))
-			for _, name := range []string{"cwd", "last_cmd", "running", "ended"} {
+			names := []string{"cwd", "last_cmd", "running", "ended"}
+			// The same goes for the saved environment, once the run's shell
+			// had taken its baseline.
+			if exists(filepath.Join(live, "env_base")) {
+				_ = os.Remove(filepath.Join(restored, "env"))
+				names = append(names, "env", "env_base")
+			}
+			for _, name := range names {
 				if exists(filepath.Join(live, name)) {
 					_ = os.Rename(filepath.Join(live, name), filepath.Join(restored, name))
 				}
@@ -189,6 +212,11 @@ func Run(blockDir string, srv Server, out io.Writer) (Result, error) {
 	if res.Running, res.Expanded = readCommand(filepath.Join(restored, "running")); res.Running != "" {
 		res.RunningAt = modTime(filepath.Join(restored, "running"))
 		res.EndedAt = modTime(filepath.Join(restored, "ended"))
+		for _, name := range []string{"scrollback.vt", "meta.json"} {
+			if at := modTime(filepath.Join(restored, name)); at.After(res.SeenAt) {
+				res.SeenAt = at
+			}
+		}
 	} else {
 		// Offered at an earlier start and never run: without this, a command
 		// the user had not got round to would vanish at the next restart.

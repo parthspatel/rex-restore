@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -86,6 +87,9 @@ func TestCrashRestore(t *testing.T) {
 		time.Sleep(9 * time.Second) // longer than the wait
 		if n := count(h.ranLog(), "e2e-auto_c"); n != 1 {
 			t.Errorf("e2e-auto c ran %d times, want 1", n)
+		}
+		if data, _ := os.ReadFile(filepath.Join(cancel.dir(), "declined")); strings.TrimSpace(string(data)) != "e2e-auto c" {
+			t.Errorf("the refusal was not noted: %q", data)
 		}
 	})
 
@@ -268,7 +272,10 @@ func TestStandsBackWhenRexResumes(t *testing.T) {
 	h := newHarness(t)
 	h.write("init.lua", `rex.set("resume.trust.sleeper", { command = { "sleep", "600" }, detect = true })`+"\n")
 	h.write("policy", "auto sleep\n")
-	h.write("rc-extra.zsh", "export REXKEEP_MIN_UPTIME=2\n")
+	// The wait before rexkeep's own run is far longer than the time Rex is
+	// given to resume: a program in the foreground within that time was
+	// started by Rex, not by rexkeep.
+	h.write("rc-extra.zsh", "export REXKEEP_MIN_UPTIME=2 REXKEEP_AUTO_DELAY=40\n")
 	h.start()
 	h.startDaemon()
 	p := h.newPane("resumed", "zdot")
@@ -279,8 +286,8 @@ func TestStandsBackWhenRexResumes(t *testing.T) {
 	h.crash()
 	h.start()
 	// Rex runs the program again by itself; the shell never shows a prompt.
-	p.waitProgram("sleep")
-	if strings.Contains(p.lastLine(), "any key cancels") {
+	h.waitFor("Rex to resume the program", 15*time.Second, func() bool { return p.program() == "sleep" })
+	if strings.Contains(p.screen(), "any key cancels") {
 		t.Fatal("rexkeep started its own countdown in a pane Rex resumed")
 	}
 	time.Sleep(7 * time.Second) // long enough to count as a resume that worked
@@ -332,5 +339,70 @@ func TestAliases(t *testing.T) {
 	time.Sleep(3 * time.Second)
 	if n := count(h.ranLog(), "e2e-auto_z"); n != 1 {
 		t.Errorf("a command whose alias is gone ran %d times, want 1", n)
+	}
+}
+
+// TestEnvironment: variables a pane set for itself are back before a command
+// runs again, also where a startup file sets the same name, and also after a
+// second restart. Nothing in a value is run. A pane that cannot get a
+// variable back does not run its command by itself.
+func TestEnvironment(t *testing.T) {
+	h := newHarness(t)
+	h.write("policy", "auto e2e-env\n")
+	h.write("rc-extra.zsh", "export REXKEEP_MIN_UPTIME=2 REXKEEP_AUTO_DELAY=1\n")
+	h.write("rc-after.zsh", "export AWS_REGION=from-zshrc\n")
+	h.write("kube", "x\n")
+	h.start()
+	h.startDaemon()
+	a := h.newPane("a", "zdot")
+	b := h.newPane("b", "zdot")
+	evil := "x $(touch $E2E_DIR/pwned) `touch $E2E_DIR/pwned`"
+	a.run("export AWS_PROFILE='" + evil + "' AWS_REGION=mine")
+	b.run("export KUBECONFIG=$E2E_DIR/kube")
+	a.waitPrompt()
+	b.waitPrompt()
+	saved := func(p *pane, name string) func() bool {
+		return func() bool {
+			data, _ := os.ReadFile(filepath.Join(p.dir(), "live", "env"))
+			return strings.Contains(string(data), name+"=")
+		}
+	}
+	h.waitFor("pane a's variables to be saved", 10*time.Second, saved(a, "AWS_PROFILE"))
+	h.waitFor("pane b's variable to be saved", 10*time.Second, saved(b, "KUBECONFIG"))
+	if data, _ := os.ReadFile(filepath.Join(a.dir(), "live", "env")); strings.Contains(string(data), "from-zshrc") {
+		t.Errorf("a value from the startup file was saved:\n%s", data)
+	}
+	a.run("e2e-env a")
+	b.run("e2e-env b")
+	a.waitProgram("sleep")
+	b.waitProgram("sleep")
+	time.Sleep(3 * time.Second) // outlive REXKEEP_MIN_UPTIME
+	if err := os.Remove(filepath.Join(h.dir, "kube")); err != nil {
+		t.Fatal(err)
+	}
+	want := "a profile=[" + evil + "] region=[mine] kube=[]"
+
+	for n := 2; n <= 3; n++ {
+		h.crash()
+		h.start()
+		h.waitFor(fmt.Sprintf("pane a's command to run again (start %d)", n), 25*time.Second, func() bool {
+			return count(h.lines("env.log"), want) == n
+		})
+		a.waitProgram("sleep")
+		time.Sleep(3 * time.Second)
+	}
+	if _, err := os.Stat(filepath.Join(h.dir, "pwned")); err == nil {
+		t.Error("something in a saved value was run")
+	}
+
+	b.waitPrompt()
+	if !strings.Contains(b.screen(), "KUBECONFIG names no file") {
+		t.Errorf("pane b shows no reason:\n%s", tail(b.screen()))
+	}
+	if !strings.HasPrefix(strings.TrimSpace(b.lastLine()), strings.TrimSpace(prompt)+" e2e-env b") {
+		t.Errorf("pane b's command is not at the prompt: %q", b.lastLine())
+	}
+	if n := count(h.lines("env.log"), "b profile=[] region=[from-zshrc] kube=["+filepath.Join(h.dir, "kube")+"]"); n != 1 {
+		t.Errorf("pane b's command ran %d times, want 1:\n%s", n, strings.Join(h.lines("env.log"), "\n"))
 	}
 }

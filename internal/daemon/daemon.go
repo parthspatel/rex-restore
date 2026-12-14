@@ -80,6 +80,7 @@ type daemon struct {
 	mu        sync.Mutex
 	blocks    map[string]*block
 	closed    map[string]time.Time // panes that closed, and when
+	recheck   map[string]bool      // closed panes that have shown signs of life since
 	srv       replay.Server
 	seen      time.Time // when this daemon first saw the current server run
 	collected bool
@@ -144,7 +145,7 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 func newDaemon(cfg Config, rex Rex, root string, log *slog.Logger, now func() time.Time) *daemon {
 	return &daemon{
 		cfg: cfg, cli: rex, root: root, log: log, now: now,
-		blocks: map[string]*block{}, closed: map[string]time.Time{},
+		blocks: map[string]*block{}, closed: map[string]time.Time{}, recheck: map[string]bool{},
 	}
 }
 
@@ -166,6 +167,7 @@ func (d *daemon) begin(who whoami) {
 	defer d.mu.Unlock()
 	d.blocks = map[string]*block{}
 	d.closed = map[string]time.Time{}
+	d.recheck = map[string]bool{}
 	d.srv = replay.Server{Instance: who.InstanceID, Started: who.StartedAt, APIOK: who.APIRevision <= TestedAPI}
 	d.seen = d.now()
 	d.collected = false
@@ -272,14 +274,17 @@ func (d *daemon) list(ctx context.Context) (map[string]bool, bool) {
 // server run, of blocks that no longer exist.
 func (d *daemon) housekeep(ctx context.Context) {
 	now := d.now()
-	var gone []string
+	var gone, look []string
 	d.mu.Lock()
 	for id, at := range d.closed {
-		if now.Sub(at) >= d.cfg.CloseGrace {
+		switch {
+		case now.Sub(at) >= d.cfg.CloseGrace:
 			gone = append(gone, id)
-			delete(d.closed, id)
+		case d.recheck[id]:
+			look = append(look, id)
 		}
 	}
+	d.recheck = map[string]bool{}
 	collect := !d.collected && now.Sub(d.seen) >= d.cfg.ClaimTimeout
 	if collect {
 		d.collected = true
@@ -289,12 +294,24 @@ func (d *daemon) housekeep(ctx context.Context) {
 	// Still following the same server run after the grace period, so the
 	// server is not on its way down. Ask it before deleting anything: a pane
 	// that moved to another session was closed in the old one and is still
-	// there. Without an answer, nothing is deleted.
-	if len(gone) > 0 {
+	// there. Without an answer, nothing is deleted and nothing forgotten:
+	// the block stays on the list and is asked about again.
+	if len(gone)+len(look) > 0 {
 		if present, ok := d.list(ctx); ok {
-			for _, id := range gone {
+			for _, id := range append(gone, look...) {
 				if present[strings.TrimPrefix(id, "block:")] {
+					d.mu.Lock()
+					delete(d.closed, id)
+					d.mu.Unlock()
 					d.probe(ctx, id) // still open: track it again
+				}
+			}
+			for _, id := range gone {
+				d.mu.Lock()
+				_, still := d.closed[id]
+				delete(d.closed, id)
+				d.mu.Unlock()
+				if !still {
 					continue
 				}
 				if dir, err := state.BlockDir(d.root, id); err == nil && os.RemoveAll(dir) == nil {
@@ -383,6 +400,12 @@ func (d *daemon) setForeground(id string, p process, fromEvent bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if _, closed := d.closed[id]; closed && fromEvent {
+		// A program starting in a block that closed means the block is
+		// still open somewhere (it moved). Ask the server at the next
+		// housekeeping instead of waiting out the grace period.
+		if p.Foreground != nil && p.Foreground.PID != 0 {
+			d.recheck[id] = true
+		}
 		return
 	}
 	b := d.blocks[id]

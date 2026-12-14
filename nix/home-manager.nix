@@ -16,6 +16,7 @@ let
   hook = shell: ''
     export REXKEEP_BIN=${lib.escapeShellArg bin}
     ${lib.optionalString (cfg.autoDelay != 2) "export REXKEEP_AUTO_DELAY=${toString cfg.autoDelay}"}
+    ${lib.optionalString cfg.activateVenv "export REXKEEP_ACTIVATE_VENV=1"}
     source ${cfg.package}/share/rexkeep/rexkeep.${shell}
   '';
   logDir = "${config.home.homeDirectory}/Library/Logs/rexkeep";
@@ -49,6 +50,32 @@ in
       description = ''
         Seconds a command waits at the prompt before it is run again by
         itself. Any key in that time stops it. 0 runs it at once.
+      '';
+    };
+
+    env = lib.mkOption {
+      type = lib.types.listOf (lib.types.strMatching "[A-Z_][A-Z0-9_]*");
+      default = [ ];
+      example = [
+        "TF_WORKSPACE"
+        "MY_STAGE"
+      ];
+      description = ''
+        Environment variables to give back to a restored pane, in addition
+        to the built-in ones (KUBECONFIG, AWS_PROFILE, DOCKER_CONTEXT and the
+        like). Exact names. Only a value the pane set itself is saved, and it
+        is saved as plain text: names that look like credentials are refused.
+      '';
+    };
+
+    activateVenv = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Activate a pane's Python virtual environment again after a restart,
+        by sourcing its bin/activate. Off by default: without it the
+        environment is not restored, and a command that was running in it is
+        put at the prompt instead of being run.
       '';
     };
 
@@ -86,6 +113,9 @@ in
     programs.bash.initExtra = lib.mkIf cfg.enableBashIntegration (lib.mkBefore (hook "bash"));
 
     xdg.configFile."rexkeep/policy" = lib.mkIf (cfg.policy != "") { text = cfg.policy; };
+    xdg.configFile."rexkeep/env" = lib.mkIf (cfg.env != [ ]) {
+      text = lib.concatLines cfg.env;
+    };
 
     # launchd does not create the directory of a log file.
     home.file."Library/Logs/rexkeep/.keep" = lib.mkIf (cfg.daemon.enable && pkgs.stdenv.hostPlatform.isDarwin) {

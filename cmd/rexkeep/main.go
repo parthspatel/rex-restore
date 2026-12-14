@@ -21,6 +21,7 @@ import (
 	"os/exec"
 
 	"rexkeep/internal/daemon"
+	"rexkeep/internal/envsave"
 	"rexkeep/internal/install"
 	"rexkeep/internal/policy"
 	"rexkeep/internal/replay"
@@ -50,6 +51,9 @@ environment:
   REXKEEP_REX          path of the rex binary
   REXKEEP_SERVER       server address, passed to rex as -S
   REXKEEP_LOG=debug    daemon log level
+  REXKEEP_AUTO_DELAY   seconds a command waits before it runs by itself (2)
+  REXKEEP_ACTIVATE_VENV=1
+                       activate a pane's Python environment again
 `
 
 func main() {
@@ -75,6 +79,8 @@ func main() {
 		err = runInstall(os.Args[1], os.Args[2:])
 	case "hook":
 		err = printHook(os.Args[2:])
+	case "direnv-names":
+		err = direnvNames()
 	case "state-dir":
 		var d string
 		if d, err = state.Dir(); err == nil {
@@ -94,6 +100,21 @@ func snap(args []string) error {
 	if os.Getenv("REXKEEP_DISABLE") != "" {
 		return nil
 	}
+	// --env: also save the environment variables this process inherited from
+	// the pane's shell. --env-base: take their baseline first; the hook asks
+	// for this at the shell's first prompt.
+	env, base := false, false
+	for len(args) > 0 && strings.HasPrefix(args[0], "--") {
+		switch args[0] {
+		case "--env":
+			env = true
+		case "--env-base":
+			env, base = true, true
+		default:
+			return fmt.Errorf("snap: unknown option %s", args[0])
+		}
+		args = args[1:]
+	}
 	block := os.Getenv("REX_BLOCK")
 	if len(args) > 0 {
 		block = args[0]
@@ -105,6 +126,16 @@ func snap(args []string) error {
 	if err != nil {
 		return err
 	}
+	if env {
+		// Before the capture, which may be skipped when one is under way.
+		// A names file that cannot be read means built-in names only.
+		if dir, err := state.BlockDir(root, block); err == nil {
+			user, _ := envsave.LoadUser()
+			if err := envsave.Save(dir, os.Environ(), user, base); err != nil {
+				fmt.Fprintln(os.Stderr, "rexkeep: saving the environment:", err)
+			}
+		}
+	}
 	cli, err := rexcli.New()
 	if err != nil {
 		return err
@@ -112,6 +143,18 @@ func snap(args []string) error {
 	// Called from a prompt, so the pane is not showing a full-screen program.
 	_, err = save.Block(context.Background(), cli, root, block, "prompt", false)
 	return err
+}
+
+// direnvNames prints the variables direnv has set in the calling shell and
+// that still have direnv's value, one per line. The hook asks before it sets
+// a saved variable again at the first prompt.
+func direnvNames() error {
+	for name, value := range envsave.DirenvSet(os.Getenv("DIRENV_DIFF")) {
+		if envsave.ValidName(name) && os.Getenv(name) == value {
+			fmt.Println(name)
+		}
+	}
+	return nil
 }
 
 func runDaemon() error {
@@ -321,18 +364,44 @@ func runReplay(args []string) error {
 	if !res.Replayed {
 		return nil
 	}
+	// The variables the pane had set itself. They are printed before the
+	// command, and the hook sets them before anything else it does.
+	user, _ := envsave.LoadUser()
+	back, err := envsave.Restore(dir, user, os.Getenv("REXKEEP_ACTIVATE_VENV") == "1")
+	if err != nil {
+		return err
+	}
+	for _, v := range back.Vars {
+		fmt.Printf("env\t%s=%s\n", v.Name, v.Value)
+	}
+	if back.Venv != "" && envsave.ValidValue(back.Venv) {
+		fmt.Printf("venv\t%s\n", back.Venv)
+	}
 	guard := replay.DefaultGuard
 	if s, err := strconv.Atoi(os.Getenv("REXKEEP_MIN_UPTIME")); err == nil && s >= 0 {
 		guard.MinUptime = time.Duration(s) * time.Second
 	}
 	starts := replay.NoteStart(root, srv, guard.Window)
-	action, cmd, expect := "none", "", ""
+	action, cmd, expect, remember := "none", "", "", true
 	if res.Running != "" && !strings.ContainsAny(res.Running, "\t\n\r") {
 		action, cmd, expect = decide(res.Running, res.Expanded)
 	}
 	if action == "none" || cmd == "" || strings.ContainsAny(cmd, "\t\n\r") {
 		replay.Forget(dir)
 		return nil
+	}
+	if action == "auto" && len(back.Dropped) > 0 {
+		// The command would run in other surroundings than it was started
+		// in, possibly against another cluster or account.
+		// Remembered: at the next restart nothing says any more that
+		// the variable is missing, and the command must still not run.
+		action, cmd, expect = "prefill", res.Running, ""
+		fmt.Printf("note\tnot started automatically: %s\n", back.Dropped[0])
+		if err := replay.Hold(dir, res.Running); err != nil {
+			// What cannot be held is not kept for the next restart.
+			fmt.Fprintln(os.Stderr, "rexkeep:", err)
+			remember = false
+		}
 	}
 	if action == "auto" || action == "attach" {
 		if ok, why := guard.Allow(dir, res, srv, starts); !ok {
@@ -342,8 +411,14 @@ func runReplay(args []string) error {
 	}
 	// Remembered until the user runs or replaces it, so that a second restart
 	// before then offers it again.
-	if err := replay.WritePending(dir, res.Running, res.Expanded); err != nil {
-		return err
+	if !remember {
+		_ = os.Remove(filepath.Join(dir, "pending"))
+	} else if err := replay.WritePending(dir, res.Running, res.Expanded); err != nil {
+		// The pane's state is already marked as replayed, so failing here
+		// would lose the command for good. Show it; it is not remembered
+		// past this run, so it does not run by itself either.
+		fmt.Fprintln(os.Stderr, "rexkeep:", err)
+		action, cmd, expect = "prefill", res.Running, ""
 	}
 	if expect != "" && !strings.ContainsAny(expect, "\t\n\r") {
 		fmt.Printf("expect\t%s\n", expect)

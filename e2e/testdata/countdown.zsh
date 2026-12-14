@@ -17,8 +17,9 @@ trap 'rm -rf $work' EXIT
 driver() {
   local name=$1; shift
   {
-    print -r -- 'unset HISTFILE; autoload -Uz add-zsh-hook'
-    sed -n '/^_rexkeep_expand() {/,/^}/p; /^_rexkeep_line_init() {/,/^}/p; /^_rexkeep_arm() {/,/^}/p' $hook
+    print -r -- 'unset HISTFILE; autoload -Uz add-zsh-hook; zmodload -F zsh/files b:zf_chmod b:zf_rm'
+    print -r -- "_rexkeep_dir=$work/block"
+    sed -n '/^_rexkeep_expand() {/,/^}/p; /^_rexkeep_declined() {/,/^}/p; /^_rexkeep_line_init() {/,/^}/p; /^_rexkeep_arm() {/,/^}/p' $hook
     print -rl -- "$@"
     print -r -- 'add-zsh-hook precmd _rexkeep_arm'
   } > $work/$name.zsh
@@ -45,11 +46,25 @@ collect() {
   done
 }
 ran() { [[ $out == *$'RAN-42 end\r'* ]] }
+# await TEXT SECONDS: read until TEXT has been printed. Keys are only sent
+# once the wait has visibly started; sent earlier they would be type-ahead,
+# which the hook treats differently.
+await() {
+  local chunk
+  local -F until=$(( EPOCHREALTIME + ${2:-10} ))
+  while [[ $out != *$1* ]]; do
+    (( EPOCHREALTIME < until )) || { print -r -- "FAIL  never saw: $1"; (( fails++ )); return 1 }
+    if zpty -r -t z chunk 2>/dev/null; then out+=$chunk; else zselect -t 3; fi
+  done
+}
+waiting='any key cancels'
+declined() { [[ -s $work/block/declined ]] }
 check() { # name, condition result, description
   if (( $2 )); then print -r -- "ok    $1: $3"; else print -r -- "FAIL  $1: $3"; (( fails++ )); fi
 }
 start() { # delay setting ("" for the default), driver name (optional)
   out=
+  rm -rf $work/block; mkdir -p $work/block
   # zpty joins its arguments into one command line, so quote what may hold a
   # space, and do not pass the caller's PATH at all.
   zpty -b z "env -i HOME=/nonexistent TERM=xterm-256color PATH=/usr/bin:/bin ${1:+REXKEEP_AUTO_DELAY=${(q)1}} ${(q)zsh} -f -i"
@@ -59,31 +74,31 @@ stop() { zpty -d z 2>/dev/null }
 
 zmodload zsh/datetime
 
-start ""; collect 1.2; ran; a=$?; collect 2.3; ran; b=$?; stop
-check timeout $(( a != 0 && b == 0 )) "waits, then runs by itself"
+start ""; await $waiting; collect 0.8; ran; a=$?; collect 2.3; ran; b=$?; declined; c=$?; stop
+check timeout $(( a != 0 && b == 0 && c != 0 )) "waits, then runs by itself"
 
-start ""; collect 0.7; zpty -w -n z x; collect 2.8; ran; a=$?
+start ""; await $waiting; zpty -w -n z x; collect 2.8; ran; a=$?; declined; c=$?
 zpty -w -n z $'\r'; collect 0.8; [[ $out == *$'RAN-42 endx\r'* ]]; b=$?; stop
-check letter $(( a != 0 && b == 0 )) "a letter cancels and is typed after the command"
+check letter $(( a != 0 && b == 0 && c == 0 )) "a letter cancels, is typed after the command, and the refusal is noted"
 
-start ""; collect 0.7; zpty -w -n z $'\r'; collect 0.6; ran; a=$?; stop
+start ""; await $waiting; zpty -w -n z $'\r'; collect 0.6; ran; a=$?; stop
 check enter $(( a == 0 )) "Enter runs it at once"
 
-start ""; collect 0.7; zpty -w -n z $'\C-c'; collect 2.8; ran; a=$?
+start ""; await $waiting; zpty -w -n z $'\C-c'; collect 2.8; ran; a=$?; declined; c=$?
 zpty -w -n z $'\r'; collect 0.8; ran; b=$?; stop
-check ctrl-c $(( a != 0 && b == 0 )) "Ctrl-C cancels and leaves the command in the line"
+check ctrl-c $(( a != 0 && b == 0 && c == 0 )) "Ctrl-C cancels, leaves the command in the line, and the refusal is noted"
 
-start ""; collect 0.7; zpty -w -n z $'\e[A'; collect 2.8; ran; a=$?; stop
-check arrow $(( a != 0 )) "an arrow key cancels"
+start ""; await $waiting; zpty -w -n z $'\e[A'; collect 2.8; ran; a=$?; declined; c=$?; stop
+check arrow $(( a != 0 && c == 0 )) "an arrow key cancels"
 
-start ""; collect 0.7; zpty -w -n z $'\e[200~zz\necho PASTED\n\e[201~'; collect 2.8; ran; a=$?
-[[ $out == *$'PASTED\r'* ]]; b=$?; stop
-check paste $(( a != 0 && b != 0 )) "pasted lines cancel and run nothing"
+start ""; await $waiting; zpty -w -n z $'\e[200~zz\necho PASTED\n\e[201~'; collect 2.8; ran; a=$?
+[[ $out == *$'PASTED\r'* ]]; b=$?; declined; c=$?; stop
+check paste $(( a != 0 && b != 0 && c == 0 )) "pasted lines cancel and run nothing"
 
 start 0; collect 1.0; ran; a=$?; stop
 check zero $(( a == 0 )) "a delay of 0 runs at once"
 
-start abc; collect 1.2; ran; a=$?; collect 2.3; ran; b=$?; stop
+start abc; await $waiting; collect 0.8; ran; a=$?; collect 2.3; ran; b=$?; stop
 check typo $(( a != 0 && b == 0 )) "a delay that is not a number still waits"
 
 start 0 same; collect 1.0; ran; a=$?; stop

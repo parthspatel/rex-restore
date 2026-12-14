@@ -115,6 +115,8 @@ func newHarness(t *testing.T) *harness {
 			filepath.Join(dir, "rk"), h.keepBin, rexBin, filepath.Join(dir, "policy"))+
 		"[[ -r $E2E_DIR/rc-extra.zsh ]] && source $E2E_DIR/rc-extra.zsh\n"+
 		fmt.Sprintf("source %q\n", filepath.Join(dir, "zdot", "rexkeep.zsh"))+
+		// What a .zshrc does after the hook line.
+		"[[ -r $E2E_DIR/rc-after.zsh ]] && source $E2E_DIR/rc-after.zsh\n"+
 		"PS1='e2e%# '\n")
 	h.write("zdot-plain/.zshrc", common+"PS1='e2e%# '\n")
 
@@ -126,7 +128,19 @@ func newHarness(t *testing.T) *harness {
 			t.Fatal(err)
 		}
 	}
+	// Notes the variables it was started with, then stays in the foreground.
+	h.write("bin/e2e-env", "#!/bin/sh\n"+
+		"echo \"$1 profile=[${AWS_PROFILE-}] region=[${AWS_REGION-}] kube=[${KUBECONFIG-}]\" >> \"$E2E_DIR/env.log\"\nexec sleep 600\n")
+	if err := os.Chmod(filepath.Join(dir, "bin", "e2e-env"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	return h
+}
+
+// lines returns the lines of a file in the work directory.
+func (h *harness) lines(name string) []string {
+	data, _ := os.ReadFile(filepath.Join(h.dir, name))
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
 }
 
 func (h *harness) addr() string { return "unix://" + h.sock }

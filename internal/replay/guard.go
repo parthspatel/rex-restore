@@ -13,12 +13,18 @@ import (
 // Guard decides whether a command may be started again without asking.
 //
 // Starting a command by itself is only safe when starting it does not bring
-// the server down again. Two things stop a loop:
+// the server down again, and when the user has not said no to it:
 //
-//   - A command whose server stopped within MinUptime of the command starting
-//     is held: it is put at the prompt instead, and stays held until a run of
-//     it outlives MinUptime. A server death is not traced to one pane, so
-//     every command started shortly before it is held alike.
+//   - A command is started only when something shows that the server lived at
+//     least MinUptime after the command started: the time its pane lost the
+//     terminal, or a capture of the pane. Otherwise it is held: put at the
+//     prompt instead, until a run of it outlives MinUptime. A server death is
+//     not traced to one pane, so every command started shortly before it is
+//     held alike. With nothing to go by (power loss, a killed shell), the
+//     command is held too: holding wrongly costs one Enter, starting wrongly
+//     can cost a loop.
+//   - A command the user stopped during the wait is not started again until
+//     the user has run something in the pane.
 //   - When the server has started MaxStarts times within Window, nothing is
 //     started by itself in any pane.
 type Guard struct {
@@ -30,12 +36,17 @@ type Guard struct {
 // DefaultGuard holds the thresholds from the plan.
 var DefaultGuard = Guard{MinUptime: time.Minute, Window: 5 * time.Minute, MaxStarts: 3}
 
+// unknownStarts is what NoteStart returns when it cannot count: more than
+// any limit, so that nothing is started.
+const unknownStarts = 1 << 30
+
 type ledger struct {
 	Cmd  string `json:"cmd"`
 	Held bool   `json:"held"`
 }
 
-func ledgerPath(blockDir string) string { return filepath.Join(blockDir, "autorun.json") }
+func ledgerPath(blockDir string) string   { return filepath.Join(blockDir, "autorun.json") }
+func declinedPath(blockDir string) string { return filepath.Join(blockDir, "declined") }
 
 // Allow reports whether the command in res may be run without asking, and if
 // not, a sentence saying why. starts is the number of server starts within
@@ -57,23 +68,41 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 	why := ""
 	switch {
 	case !res.RunningAt.IsZero():
-		// The command did run. How long did the server live after it started?
-		end := res.EndedAt
-		if end.Before(res.RunningAt) {
-			end = srv.Started // no stamp: the next start is the latest it can have been
+		// The command did run. What shows how long the server lived after
+		// it started? Nothing dated after this server's start counts: the
+		// old shell may have noted its end late.
+		var end time.Time
+		for _, at := range []time.Time{res.EndedAt, res.SeenAt} {
+			if at.After(srv.Started) {
+				continue
+			}
+			if at.After(end) {
+				end = at
+			}
 		}
-		if life := end.Sub(res.RunningAt); life < g.MinUptime {
+		switch life := end.Sub(res.RunningAt); {
+		case end.IsZero() || life <= 0:
+			led.Held = true
+			why = "nothing shows how long this command ran before Rex stopped; not started automatically"
+		case life < g.MinUptime:
 			led.Held = true
 			why = fmt.Sprintf("Rex stopped %d s after this command started; not started automatically", int(life.Seconds()))
-		} else {
+		default:
 			led.Held = false
 		}
+	case readLine(declinedPath(blockDir)) == res.Running:
+		// Offered at the last start, and the user stopped it.
+		why = "you stopped this command from starting last time; not started automatically"
 	case led.Held:
 		// Held earlier, and not run since: nothing new is known about it.
-		why = "Rex stopped soon after this command started last time; not started automatically"
+		why = "not started automatically at the last restart, and not run since"
 	}
 	if why == "" && starts >= g.MaxStarts {
-		why = fmt.Sprintf("Rex has started %d times in %s; nothing is started automatically", starts, g.Window)
+		if starts >= unknownStarts {
+			why = "rexkeep could not count Rex's recent starts; nothing is started automatically"
+		} else {
+			why = fmt.Sprintf("Rex has started %d times in %s; nothing is started automatically", starts, g.Window)
+		}
 	}
 	data, err := json.Marshal(led)
 	if err == nil {
@@ -86,35 +115,59 @@ func (g Guard) Allow(blockDir string, res Result, srv Server, starts int) (bool,
 	return why == "", why
 }
 
+// Hold records that cmd must not be started by itself in this pane, for a
+// reason of the caller's. Like any hold it lasts until a run of the command
+// outlives MinUptime, which only the user can start.
+func Hold(blockDir, cmd string) error {
+	unlock, err := lockDir(blockDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	data, err := json.Marshal(ledger{Cmd: cmd, Held: true})
+	if err != nil {
+		return err
+	}
+	return writeFile(ledgerPath(blockDir), data)
+}
+
 // Forget drops what is remembered about the pane's command. Called when a
 // pane comes back with nothing in flight.
 func Forget(blockDir string) {
 	_ = os.Remove(ledgerPath(blockDir))
+	_ = os.Remove(declinedPath(blockDir))
 	_ = os.Remove(filepath.Join(blockDir, "pending"))
 }
 
 // NoteStart records this server run in root and returns how many runs
-// started within window of it, itself included.
+// started within window of it, itself included. When it cannot read or
+// record that, it returns a number above any limit.
+//
+// Runs dated after this one are counted as well: they are there because the
+// clock was set back, and they are recent starts all the same.
 func NoteStart(root string, srv Server, window time.Duration) int {
 	lock, err := os.OpenFile(filepath.Join(root, "starts.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return 1
+		return unknownStarts
 	}
 	defer lock.Close()
 	if syscall.Flock(int(lock.Fd()), syscall.LOCK_EX) != nil {
-		return 1
+		return unknownStarts
 	}
 	path := filepath.Join(root, "starts")
 	var keep []string
 	found := false
-	data, _ := os.ReadFile(path)
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return unknownStarts
+	}
 	for _, line := range strings.Split(string(data), "\n") {
 		id, at, ok := strings.Cut(line, "\t")
 		if !ok {
 			continue
 		}
 		t, err := time.Parse(time.RFC3339Nano, at)
-		if err != nil || t.Before(srv.Started.Add(-window)) || t.After(srv.Started) && id != srv.Instance {
+		if err != nil || t.Before(srv.Started.Add(-window)) || t.After(srv.Started.Add(window)) {
 			continue
 		}
 		if id == srv.Instance {
@@ -124,7 +177,9 @@ func NoteStart(root string, srv Server, window time.Duration) int {
 	}
 	if !found {
 		keep = append(keep, srv.Instance+"\t"+srv.Started.UTC().Format(time.RFC3339Nano))
-		_ = writeFile(path, []byte(strings.Join(keep, "\n")+"\n"))
+		if writeFile(path, []byte(strings.Join(keep, "\n")+"\n")) != nil {
+			return unknownStarts
+		}
 	}
 	return len(keep)
 }

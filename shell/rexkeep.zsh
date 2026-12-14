@@ -90,7 +90,11 @@ _rexkeep_line_init() {
   local cmd=${_rexkeep_cmd-} run=${_rexkeep_run-0} note=${_rexkeep_note-} key wait intr=0
   local expect=${_rexkeep_expect-} REPLY
   local -i foreign=${_rexkeep_foreign--1}
-  unset _rexkeep_cmd _rexkeep_run _rexkeep_note _rexkeep_foreign _rexkeep_expect
+  if [[ -n ${_rexkeep_envfail-} && $run != 0 ]]; then
+    # The command would start in other surroundings than it was started in.
+    run=0 note="not started automatically: a saved variable could not be set"
+  fi
+  unset _rexkeep_cmd _rexkeep_run _rexkeep_note _rexkeep_foreign _rexkeep_expect _rexkeep_envfail
   [[ -n $cmd ]] || return 0
   if (( foreign >= 0 )); then
     # A command ran before the line editor first started: Rex resumed a
@@ -138,20 +142,65 @@ _rexkeep_line_init() {
     zle -R
     if read -t $wait -k 1 key; then
       zle -M ''
+      _rexkeep_declined "$cmd"
       zle -U -- "$key"
       return 0
     fi
     zle -M ''
-    (( intr )) && return 0
+    if (( intr )); then
+      _rexkeep_declined "$cmd"
+      return 0
+    fi
   fi
   zle accept-line
 }
+# Note that the user stopped a command from starting by itself. It is then
+# not started by itself at the next restart either, until the user has run
+# something in this pane.
+_rexkeep_declined() {
+  { print -r -- "$1" >| "$_rexkeep_dir/declined" } 2>/dev/null &&
+    zf_chmod 600 -- "$_rexkeep_dir/declined" 2>/dev/null
+}
+
 # Registered from the first precmd, after the rest of .zshrc has run, so a
 # zle-line-init the user defines there is wrapped and not lost.
 _rexkeep_arm() {
   add-zsh-hook -d precmd _rexkeep_arm
   autoload -Uz add-zle-hook-widget 2>/dev/null
   add-zle-hook-widget line-init _rexkeep_line_init 2>/dev/null
+}
+
+# Export one saved variable, given as NAME=value. The value is taken as it
+# is: nothing in it is expanded or run. Returns 1 without setting anything
+# when the name is not a plain upper-case one, or when this shell has made the
+# name something an export would break: an array, a read-only or tied
+# parameter, a special one.
+_rexkeep_setenv() {
+  emulate -L zsh
+  setopt extendedglob
+  local name=${1%%=*} value=${1#*=} kind
+  [[ $1 == *=* && $name == [A-Z_][A-Z0-9_]# ]] || return 1
+  kind=${(Pt)name-}
+  [[ -z $kind || $kind == scalar || $kind == scalar-export ]] || return 1
+  typeset -gx -- "$name=$value"
+}
+
+# At the first prompt: set the saved variables again where a startup file
+# has replaced them since the hook loaded. A value direnv has set for the
+# directory is left alone.
+_rexkeep_env_again() {
+  emulate -L zsh
+  local pair name managed=
+  for pair in $_rexkeep_env; do
+    name=${pair%%=*}
+    [[ ${(P)name-} == "${pair#*=}" ]] && continue
+    if [[ -n ${DIRENV_DIFF-} && -z $managed ]]; then
+      managed=" ${(j: :)${(f)"$("${REXKEEP_BIN:-rexkeep}" direnv-names 2>/dev/null)"}} "
+    fi
+    [[ $managed == *" $name "* ]] && continue
+    _rexkeep_setenv "$pair"
+  done
+  unset _rexkeep_env
 }
 
 # Ask rexkeep what the previous server run left for this pane. It prints the
@@ -162,6 +211,7 @@ _rexkeep_replay() {
   emulate -L zsh
   local -a lines
   local line
+  typeset -ga _rexkeep_env
   lines=("${(@f)$("${REXKEEP_BIN:-rexkeep}" replay "$REX_BLOCK" 2>/dev/null)}") || return 1
   for line in $lines; do
     case $line in
@@ -171,6 +221,11 @@ _rexkeep_replay() {
       attach$'\t'*)  typeset -g _rexkeep_cmd="${line#*$'\t'}" _rexkeep_run=attach ;;
       note$'\t'*)    typeset -g _rexkeep_note="${line#*$'\t'}" ;;
       expect$'\t'*)  typeset -g _rexkeep_expect="${line#*$'\t'}" ;;
+      # Set now, before the rest of .zshrc and before direnv first looks, so
+      # that direnv takes it as the value to put back on leaving a directory.
+      env$'\t'*)     _rexkeep_env+=("${line#*$'\t'}")
+                     _rexkeep_setenv "${line#*$'\t'}" || typeset -g _rexkeep_envfail=1 ;;
+      venv$'\t'*)    typeset -g _rexkeep_venv="${line#*$'\t'}" ;;
     esac
   done
   return 0
@@ -183,7 +238,12 @@ if (( _rexkeep_fresh )) && [[ -d $_rexkeep_dir ]]; then
   # over it: the daemon takes care of this pane instead.
   _rexkeep_replay || { unset _rexkeep_fresh; return 0 }
   [[ -n ${_rexkeep_cmd-} ]] && add-zsh-hook precmd _rexkeep_arm
+  (( ${#_rexkeep_env} )) || unset _rexkeep_env
 fi
+# The outermost shell of a pane takes the baseline of its environment at its
+# first prompt. A shell that replaced itself (exec zsh) keeps the one it has:
+# what the pane exported before is still the pane's own.
+(( _rexkeep_fresh )) && typeset -g _rexkeep_base=1
 unset _rexkeep_fresh
 
 # Tell the daemon this pane has a hook and has finished replaying. Until this
@@ -206,7 +266,7 @@ _rexkeep_preexec() {
   else
     # The user ran something, so the command offered at the last restart has
     # been either run or passed over.
-    zf_rm -f -- "$_rexkeep_dir/pending" 2>/dev/null
+    zf_rm -f -- "$_rexkeep_dir/pending" "$_rexkeep_dir/declined" 2>/dev/null
   fi
   [[ $1 == ' '* || $1 == *$'\n'* ]] && return 0
   # Line 1 is the command as typed, which is what is offered again. Line 2
@@ -238,8 +298,22 @@ _rexkeep_precmd() {
     typeset -g _rexkeep_cwd=$PWD
     _rexkeep_put cwd "$PWD"
   fi
-  # In a subshell, so the user's $! and job table are left alone.
-  ( "${REXKEEP_BIN:-rexkeep}" snap "$REX_BLOCK" </dev/null &>/dev/null & )
+  (( ${+_rexkeep_env} )) && _rexkeep_env_again
+  if [[ -n ${_rexkeep_venv-} ]]; then
+    # Only with activateVenv on. The file is the pane's own environment,
+    # the one it had activated before the restart.
+    [[ -r $_rexkeep_venv/bin/activate ]] && source "$_rexkeep_venv/bin/activate"
+    unset _rexkeep_venv
+  fi
+  # The capture also saves the variables this pane has set for itself
+  # (rexkeep reads them from the environment it inherits). In a subshell, so
+  # the user's $! and job table are left alone.
+  if [[ -n ${_rexkeep_base-} ]]; then
+    unset _rexkeep_base
+    ( "${REXKEEP_BIN:-rexkeep}" snap --env-base "$REX_BLOCK" </dev/null &>/dev/null & )
+  else
+    ( "${REXKEEP_BIN:-rexkeep}" snap --env "$REX_BLOCK" </dev/null &>/dev/null & )
+  fi
 }
 add-zsh-hook preexec _rexkeep_preexec
 add-zsh-hook precmd _rexkeep_precmd

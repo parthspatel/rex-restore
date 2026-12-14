@@ -2,9 +2,10 @@
 #
 #   source /path/to/rexkeep.bash
 #
-# It replays saved output and saves the screen at each prompt. Unlike the zsh
-# hook it does not record the running command, so nothing is put back at the
-# prompt after a restart. It does nothing outside a Rex pane, inside tmux,
+# It replays saved output, saves the screen at each prompt and gives a pane
+# back the variables it had set for itself. Unlike the zsh hook it does not
+# record the running command, so nothing is put back at the prompt after a
+# restart. It does nothing outside a Rex pane, inside tmux,
 # zellij or screen, or in a shell nested in a pane.
 
 case $- in *i*) ;; *) return 0 ;; esac
@@ -39,6 +40,26 @@ fi
 _rexkeep_dir="$_rexkeep_root/blocks/${REX_BLOCK#block:}"
 [ -e "$_rexkeep_root/disabled" ] && return 0
 
+# Export one saved variable, given as NAME=value, without expanding anything
+# in the value. Returns 1 when the name is not a plain upper-case one or the
+# shell has made it an array, an integer or read-only.
+_rexkeep_setenv() {
+  # In the C locale, so that A-Z means the 26 upper-case letters. In other
+  # locales the range follows the collation order and takes in lower case.
+  local LC_ALL=C
+  local name=${1%%=*} value=${1#*=}
+  case $1 in *=*) ;; *) return 1 ;; esac
+  case $name in ''|*[!A-Z0-9_]*|[0-9]*) return 1 ;; esac
+  case "$(declare -p "$name" 2>/dev/null)" in
+    ''|"declare -- "*|"declare -x "*) ;;
+    *) return 1 ;;
+  esac
+  export "$name=$value" 2>/dev/null
+}
+
+_rexkeep_env=
+_rexkeep_venv=
+_rexkeep_base=${_rexkeep_fresh:+1}
 if [ -n "$_rexkeep_fresh" ] && [ -d "$_rexkeep_dir" ]; then
   # rexkeep prints the saved output to the terminal itself; what comes back
   # here is only the directory to return to. If it cannot answer, leave the
@@ -50,6 +71,11 @@ if [ -n "$_rexkeep_fresh" ] && [ -d "$_rexkeep_dir" ]; then
   while IFS= read -r _rexkeep_line; do
     case $_rexkeep_line in
       cd"	"*) builtin cd -- "${_rexkeep_line#*	}" 2>/dev/null ;;
+      env"	"*)
+        _rexkeep_env="$_rexkeep_env${_rexkeep_line#*	}
+"
+        _rexkeep_setenv "${_rexkeep_line#*	}" ;;
+      venv"	"*) _rexkeep_venv=${_rexkeep_line#*	} ;;
     esac
   done <<EOT
 $_rexkeep_out
@@ -84,7 +110,31 @@ _rexkeep_precmd() {
       command chmod 600 -- "$_rexkeep_dir/live/.cwd.$$" 2>/dev/null &&
       command mv -f -- "$_rexkeep_dir/live/.cwd.$$" "$_rexkeep_dir/live/cwd" 2>/dev/null
   fi
-  ( "${REXKEEP_BIN:-rexkeep}" snap "$REX_BLOCK" </dev/null >/dev/null 2>&1 & )
+  if [ -n "$_rexkeep_env" ]; then
+    # Set the saved variables again where a later line of .bashrc replaced
+    # them, except those direnv has set for this directory.
+    local pair name managed=
+    [ -z "${DIRENV_DIFF-}" ] || managed=" $("${REXKEEP_BIN:-rexkeep}" direnv-names 2>/dev/null | command tr '\n' ' ') "
+    while IFS= read -r pair; do
+      name=${pair%%=*}
+      [ -n "$name" ] || continue
+      case $managed in *" $name "*) continue ;; esac
+      [ "${!name-}" = "${pair#*=}" ] || _rexkeep_setenv "$pair"
+    done <<EOT
+$_rexkeep_env
+EOT
+    _rexkeep_env=
+  fi
+  if [ -n "$_rexkeep_venv" ]; then
+    [ -r "$_rexkeep_venv/bin/activate" ] && . "$_rexkeep_venv/bin/activate"
+    _rexkeep_venv=
+  fi
+  if [ -n "$_rexkeep_base" ]; then
+    _rexkeep_base=
+    ( "${REXKEEP_BIN:-rexkeep}" snap --env-base "$REX_BLOCK" </dev/null >/dev/null 2>&1 & )
+  else
+    ( "${REXKEEP_BIN:-rexkeep}" snap --env "$REX_BLOCK" </dev/null >/dev/null 2>&1 & )
+  fi
   return $st
 }
 case ";${PROMPT_COMMAND-};" in
