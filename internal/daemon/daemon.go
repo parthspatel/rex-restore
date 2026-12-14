@@ -63,11 +63,19 @@ type block struct {
 	inflight bool
 }
 
+// Rex is what the daemon needs from the server. *rexcli.Client provides it.
+type Rex interface {
+	JSON(ctx context.Context, out any, args ...string) error
+	BlockCall(ctx context.Context, block, method string, args, out any) error
+	Events(ctx context.Context) (<-chan []byte, error)
+}
+
 type daemon struct {
 	cfg  Config
-	cli  *rexcli.Client
+	cli  Rex
 	root string
 	log  *slog.Logger
+	now  func() time.Time
 
 	mu        sync.Mutex
 	blocks    map[string]*block
@@ -103,7 +111,7 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	d := &daemon{cfg: cfg, cli: cli, root: root, log: log}
+	d := newDaemon(cfg, cli, root, log, time.Now)
 	log.Info("daemon started", "state", root, "rex", cli.Bin, "server", cli.Server)
 
 	waiting := false
@@ -119,11 +127,11 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 			continue
 		}
 		waiting = false
-		began := time.Now()
+		began := d.now()
 		d.follow(ctx, who)
 		// A stream that ends at once while the server still answers would
 		// otherwise make this loop spin, starting processes each time round.
-		if time.Since(began) < 5*time.Second {
+		if d.now().Sub(began) < 5*time.Second {
 			sleep(ctx, pause)
 			pause = min(2*pause, 30*time.Second)
 		} else {
@@ -131,6 +139,13 @@ func Run(ctx context.Context, cfg Config, log *slog.Logger) error {
 		}
 	}
 	return nil
+}
+
+func newDaemon(cfg Config, rex Rex, root string, log *slog.Logger, now func() time.Time) *daemon {
+	return &daemon{
+		cfg: cfg, cli: rex, root: root, log: log, now: now,
+		blocks: map[string]*block{}, closed: map[string]time.Time{},
+	}
 }
 
 func singleton(root string) (func(), error) {
@@ -145,18 +160,23 @@ func singleton(root string) (func(), error) {
 	return func() { f.Close() }, nil
 }
 
+// begin resets the daemon's view for a new server run.
+func (d *daemon) begin(who whoami) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.blocks = map[string]*block{}
+	d.closed = map[string]time.Time{}
+	d.srv = replay.Server{Instance: who.InstanceID, Started: who.StartedAt, APIOK: who.APIRevision <= TestedAPI}
+	d.seen = d.now()
+	d.collected = false
+}
+
 // follow serves one server run, until its event stream ends.
 func (d *daemon) follow(ctx context.Context, who whoami) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	d.mu.Lock()
-	d.blocks = map[string]*block{}
-	d.closed = map[string]time.Time{}
-	d.srv = replay.Server{Instance: who.InstanceID, Started: who.StartedAt, APIOK: who.APIRevision <= TestedAPI}
-	d.seen = time.Now()
-	d.collected = false
-	d.mu.Unlock()
+	d.begin(who)
 	d.log.Info("following server", "instance", who.InstanceID, "started", who.StartedAt, "api", who.APIRevision)
 	if who.APIRevision > TestedAPI {
 		d.log.Warn("Rex API is newer than rexkeep was tested with; replay is off", "api", who.APIRevision, "tested", TestedAPI)
@@ -185,7 +205,9 @@ func (d *daemon) follow(ctx context.Context, who whoami) {
 			}
 			d.handle(line)
 		case <-tick.C:
-			d.schedule(ctx)
+			for _, j := range d.schedule() {
+				go d.capture(ctx, j)
+			}
 			d.housekeep(ctx)
 		case <-ctx.Done():
 			return
@@ -249,7 +271,7 @@ func (d *daemon) list(ctx context.Context) (map[string]bool, bool) {
 // housekeep deletes the state of panes that closed a while ago and, once per
 // server run, of blocks that no longer exist.
 func (d *daemon) housekeep(ctx context.Context) {
-	now := time.Now()
+	now := d.now()
 	var gone []string
 	d.mu.Lock()
 	for id, at := range d.closed {
@@ -294,7 +316,7 @@ func (d *daemon) collect(present map[string]bool) {
 			continue
 		}
 		dir := filepath.Join(d.root, "blocks", e.Name())
-		if newest(dir).After(time.Now().Add(-d.cfg.Retention)) {
+		if newest(dir).After(d.now().Add(-d.cfg.Retention)) {
 			continue
 		}
 		if err := os.RemoveAll(dir); err == nil {
@@ -343,7 +365,7 @@ func programName(p process) string {
 func (d *daemon) setForeground(id string, p process) {
 	name := programName(p)
 	busy := name != "" && !shells[name]
-	now := time.Now()
+	now := d.now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	b := d.blocks[id]
@@ -400,10 +422,9 @@ func (d *daemon) handle(line []byte) {
 	case "block_closed":
 		var p struct {
 			BlockID string `json:"block_id"`
-			Reason  string `json:"reason"`
 		}
 		if json.Unmarshal(se.Event.Payload, &p) == nil && p.BlockID != "" {
-			d.blockClosed(p.BlockID, p.Reason)
+			d.blockClosed(p.BlockID)
 		}
 	case "block_event":
 		var be struct {
@@ -424,22 +445,36 @@ func (d *daemon) handle(line []byte) {
 	}
 }
 
-// blockClosed forgets a block. Its state is not deleted here: a stopping
-// server closes every pane too, and that state is exactly what the next start
-// needs. housekeep deletes it later, if the server is still running then.
-func (d *daemon) blockClosed(id, reason string) {
+// blockClosed forgets a block. Its state is not deleted here: if the server
+// is on its way down, that state is exactly what the next start needs.
+// housekeep deletes it after CloseGrace, if the same server run is still
+// being followed then. A block that moves to another session is closed in the
+// old one and then seen again, which takes it off the list.
+//
+// The event carries only the block ID at API revision 31, so every close is
+// treated alike.
+func (d *daemon) blockClosed(id string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	delete(d.blocks, id)
-	if reason == "request" || reason == "exit" {
-		d.closed[id] = time.Now()
-	}
+	d.closed[id] = d.now()
 }
 
-// schedule starts captures that are due, oldest first, within the concurrency
-// limit.
-func (d *daemon) schedule(ctx context.Context) {
-	now := time.Now()
+// job is one capture that schedule decided to start.
+type job struct {
+	id      string
+	active  bool // the pane is running a command
+	program string
+	pid     int
+	srv     replay.Server
+	seen    time.Time
+}
+
+// schedule picks the captures that are due, oldest first, within the
+// concurrency limit, and marks them as running. The caller starts them.
+func (d *daemon) schedule() []job {
+	now := d.now()
+	var jobs []job
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	for d.running < d.cfg.Concurrency {
@@ -461,13 +496,14 @@ func (d *daemon) schedule(ctx context.Context) {
 			}
 		}
 		if pick == "" {
-			return
+			break
 		}
 		b := d.blocks[pick]
 		b.inflight = true
 		d.running++
-		go d.capture(ctx, pick, d.active(b, now), b.program, b.pid, d.srv, d.seen)
+		jobs = append(jobs, job{pick, d.active(b, now), b.program, b.pid, d.srv, d.seen})
 	}
+	return jobs
 }
 
 // active reports whether a pane is running a command, counting the short gaps
@@ -476,10 +512,11 @@ func (d *daemon) active(b *block, now time.Time) bool {
 	return b.busy || (!b.lastBusy.IsZero() && now.Sub(b.lastBusy) < 2*d.cfg.BusyInterval)
 }
 
-func (d *daemon) capture(ctx context.Context, id string, active bool, program string, pid int, srv replay.Server, seen time.Time) {
-	start := time.Now()
-	outcome, reason, err := d.captureOnce(ctx, id, active, program, pid, srv, seen)
-	dur := time.Since(start)
+func (d *daemon) capture(ctx context.Context, j job) {
+	id, active, program, srv := j.id, j.active, j.program, j.srv
+	start := d.now()
+	outcome, reason, err := d.captureOnce(ctx, j)
+	dur := d.now().Sub(start)
 
 	d.mu.Lock()
 	d.running--
@@ -487,7 +524,7 @@ func (d *daemon) capture(ctx context.Context, id string, active bool, program st
 	// capture was started for.
 	if b := d.blocks[id]; b != nil && d.srv.Instance == srv.Instance {
 		b.inflight = false
-		now := time.Now()
+		now := d.now()
 		b.swept = now
 		if active {
 			b.due = now.Add(max(d.cfg.BusyInterval, time.Duration(d.cfg.BackoffFactor)*dur))
@@ -506,7 +543,8 @@ func (d *daemon) capture(ctx context.Context, id string, active bool, program st
 }
 
 // captureOnce decides whether this block may be saved now, and saves it.
-func (d *daemon) captureOnce(ctx context.Context, id string, active bool, program string, pid int, srv replay.Server, seen time.Time) (save.Outcome, string, error) {
+func (d *daemon) captureOnce(ctx context.Context, j job) (save.Outcome, string, error) {
+	id, active, program, pid, srv, seen := j.id, j.active, j.program, j.pid, j.srv, j.seen
 	dir, err := state.BlockDir(d.root, id)
 	if err != nil {
 		return 0, "", err
@@ -516,7 +554,7 @@ func (d *daemon) captureOnce(ctx context.Context, id string, active bool, progra
 	// A restored pane's saved state must be replayed by its shell before
 	// anything new is written. A hook that started in this run has done that.
 	if !hooked && replay.Pending(dir, srv) {
-		if time.Since(seen) < d.cfg.ClaimTimeout {
+		if d.now().Sub(seen) < d.cfg.ClaimTimeout {
 			return 0, "waiting for the pane's shell to replay", nil
 		}
 		// No hook is going to print it. Set it aside for a later start and

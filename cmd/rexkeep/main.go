@@ -198,16 +198,22 @@ func policyFile() string {
 func decide(cmdline string) (action, command string) {
 	cmdline = strings.TrimSpace(cmdline)
 	var user []policy.Rule
+	broken := false
 	if f, err := os.Open(policyFile()); err == nil {
 		user, err = policy.Parse(f)
 		f.Close()
 		if err != nil {
-			// A broken rules file must not run anything: fall back to built-ins.
 			fmt.Fprintf(os.Stderr, "rexkeep: %s: %v\n", policyFile(), err)
-			user = nil
+			user, broken = nil, true
 		}
 	}
-	switch policy.Classify(cmdline, user) {
+	class := policy.Classify(cmdline, user)
+	// With a rules file that cannot be read, the user's own "prefill" and
+	// "none" lines are unknown. Nothing may run by itself then.
+	if broken && (class == policy.Auto || class == policy.Reattach) {
+		class = policy.Prefill
+	}
+	switch class {
 	case policy.Prefill:
 		return "prefill", cmdline
 	case policy.Auto:

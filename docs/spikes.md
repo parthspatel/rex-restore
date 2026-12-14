@@ -22,7 +22,7 @@ Every client call used `--autostart=false -S unix:///tmp/rexkeep-spike/s.sock`.
 | 3 | Is the saved cwd stale after a crash? | **Not reproduced.** A `cd` ~1 s before the kill was restored. The plugin still records cwd itself (cheap, and the split may have forced the save). |
 | – | Is scrollback restored by Rex? | **No.** Restored panes start empty apart from `Last login: …`. |
 | 4 | `format` latency | 85 kB: 138 ms · 724 kB: 208 ms · full buffer: 207 ms. A bare CLI call costs 80–105 ms, so the server part is 30–110 ms. |
-| 4 | Scrollback size | The buffer is bounded: 10 MB of output left `total = 866 689` bytes. A full capture is always under 1 MB. |
+| 4 | Scrollback size | The buffer is bounded by memory, not bytes: 10 MB of short lines left `total = 866 689` bytes, but 30,000 coloured lines gave 2.0 MB and 48 MB of 120-byte coloured lines settled at 6.6 MB (measured later, for v0.2). A capture can therefore take several `blob_read` parts. |
 | 4 | Without `max_bytes` | Fails with `too_large` (413) once the reply passes 1 048 576 bytes. `max_bytes` is required. |
 | 4 | Blob files | Created only when the reply overflows (`id` set). Four files of ~217 kB were kept per terminal and rotated, so disk use is bounded. |
 | 4 | Overflow shape | `max_bytes: 983040` returned the **head** (804 306 of 866 689 bytes) plus `id`. The tail must be read with `blob_read {id, offset}`. |

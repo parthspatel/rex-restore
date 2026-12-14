@@ -67,10 +67,12 @@ _rexkeep_precmd() {
   # Written here and not when the hook loads: a later line of .bashrc may
   # replace PROMPT_COMMAND, and the daemon must then treat the pane as one
   # without a hook.
-  { printf '%s\n' "$$" > "$_rexkeep_dir/hook"; } 2>/dev/null
+  { printf '%s\n' "$$" > "$_rexkeep_dir/hook"; } 2>/dev/null &&
+    command chmod 600 -- "$_rexkeep_dir/hook" 2>/dev/null
   if [ "$PWD" != "$_rexkeep_cwd" ]; then
     _rexkeep_cwd=$PWD
     { printf '%s\n' "$PWD" > "$_rexkeep_dir/live/.cwd.$$"; } 2>/dev/null &&
+      command chmod 600 -- "$_rexkeep_dir/live/.cwd.$$" 2>/dev/null &&
       command mv -f -- "$_rexkeep_dir/live/.cwd.$$" "$_rexkeep_dir/live/cwd" 2>/dev/null
   fi
   ( "${REXKEEP_BIN:-rexkeep}" snap "$REX_BLOCK" </dev/null >/dev/null 2>&1 & )

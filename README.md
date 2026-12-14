@@ -89,9 +89,10 @@ typed through an alias (`k logs -f …`) is matched by the alias name: add `auto
 ## Agents
 
 rexkeep does not resume agents. Rex does, through Program Resume, for agents that report their
-session: Claude Code and Codex through the hooks `rex skill setup` installs, Pi by itself. Those
-hooks run `rex`, so **`rex` must be on `PATH`** inside a pane. A system `zshenv` that sets `PATH`
-outright, as nix-darwin's does, removes the directory Rex added, and the hooks then fail
+session: Claude Code through the hook `rex skill setup` installs, Pi by itself. Rex has a rule
+for Codex, but nothing reports a Codex session yet, so Codex is not resumed. The Claude Code
+hook runs `rex`, so **`rex` must be on `PATH`** inside a pane. A system `zshenv` that sets `PATH`
+outright, as nix-darwin's does, removes the directory Rex added, and the hook then fails
 silently. The rexkeep hook puts `$REX_BIN_DIR` back on `PATH` (set `REXKEEP_NO_PATH=1` to stop
 it), and `rexkeep doctor` reports whether `rex` is found.
 
@@ -135,12 +136,25 @@ State is kept in `~/Library/Application Support/rexkeep` on macOS and
 
 [docs/spikes.md](docs/spikes.md) has the measurements behind these choices.
 
+## Development
+
+```sh
+go test -race ./...                      # unit tests
+go test -tags e2e ./e2e -count=1         # crash tests on a throwaway Rex server
+nix flake check path:.                   # unit tests, and the crash tests compile
+nix run path:.#e2e                       # crash tests from the packaged binary
+```
+
+The crash tests start their own Rex server under `/tmp`, kill it and check what each pane shows
+after the restart. They never talk to the server you are working in, and they print SKIP when
+Rex is not installed.
+
 ## Limits
 
 - **Saved scrollback is plain text on disk.** Anything that was on screen, including secrets, is
   in the state directory until the pane is closed.
 - **Scrollback is the last 4,000 lines or 400 kB**, and only what Rex itself still holds, which
-  is under 1 MB per pane.
+  is a few megabytes per pane at most.
 - **Full-screen programs are not saved.** A pane showing vim, k9s or tmux keeps the scrollback
   from before the program started.
 - **The old prompt line stays** above the "restored by rexkeep" divider.

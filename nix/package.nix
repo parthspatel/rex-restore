@@ -19,6 +19,13 @@ buildGoModule {
 
   subPackages = [ "cmd/rexkeep" ];
 
+  # subPackages would limit the tests to cmd/rexkeep as well.
+  checkPhase = ''
+    runHook preCheck
+    go test ./...
+    runHook postCheck
+  '';
+
   postInstall = ''
     install -Dm644 shell/rexkeep.zsh shell/rexkeep.bash -t $out/share/rexkeep
   '';

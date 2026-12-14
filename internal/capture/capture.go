@@ -13,7 +13,8 @@ import (
 // replyBytes is the most Rex returns in one reply (960 KiB once JSON-encoded).
 const replyBytes = 983040
 
-// maxParts bounds the blob_read loop. Rex's scrollback is under 1 MB, so two
+// maxParts bounds the blob_read loop. Rex's scrollback has been seen at up to
+// 6.6 MB, which is seven parts. The original note read: under 1 MB, so two
 // parts is the normal worst case.
 const maxParts = 16
 

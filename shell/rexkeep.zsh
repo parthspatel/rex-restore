@@ -44,7 +44,7 @@ fi
 typeset -g _rexkeep_dir="$_rexkeep_root/blocks/${REX_BLOCK#block:}"
 [[ -e $_rexkeep_root/disabled ]] && return 0
 
-zmodload -F zsh/files b:zf_mv b:zf_mkdir b:zf_rm 2>/dev/null
+zmodload -F zsh/files b:zf_mv b:zf_mkdir b:zf_rm b:zf_chmod 2>/dev/null
 
 # Write one line to a file in live/ through a rename, so a reader (or a crash)
 # never sees half a line. Uses builtins only: no fork per prompt.
@@ -53,6 +53,7 @@ _rexkeep_put() {
   local live="$_rexkeep_dir/live"
   [[ -d $live ]] || zf_mkdir -p -m 700 -- "$live" 2>/dev/null || return 0
   { print -r -- "$2" >| "$live/.$1.$$" } 2>/dev/null || return 0
+  zf_chmod 600 -- "$live/.$1.$$" 2>/dev/null
   zf_mv -f -- "$live/.$1.$$" "$live/$1" 2>/dev/null
 }
 
@@ -114,7 +115,7 @@ unset _rexkeep_fresh
 # Tell the daemon this pane has a hook and has finished replaying. Until this
 # file is newer than the server's start, the daemon leaves the pane alone.
 [[ -d $_rexkeep_dir ]] || zf_mkdir -p -m 700 -- "$_rexkeep_dir" 2>/dev/null
-{ print -r -- $$ >| "$_rexkeep_dir/hook" } 2>/dev/null
+{ print -r -- $$ >| "$_rexkeep_dir/hook" } 2>/dev/null && zf_chmod 600 -- "$_rexkeep_dir/hook" 2>/dev/null
 
 # Record the command about to run. "running" exists only while a command is in
 # flight, so finding it after a restart means the server died under it.
